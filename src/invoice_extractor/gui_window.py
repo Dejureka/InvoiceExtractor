@@ -8,8 +8,8 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path, PureWindowsPath
 
-DEFAULT_WIDTH = 860
-DEFAULT_HEIGHT = 900
+DEFAULT_WIDTH = 655
+DEFAULT_HEIGHT = 760
 MIN_WIDTH = 560
 MIN_HEIGHT = 520
 SCREEN_FRACTION = 0.90
