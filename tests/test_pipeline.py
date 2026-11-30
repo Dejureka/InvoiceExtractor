@@ -175,3 +175,29 @@ def test_cli_only_customs_writes_nothing(tmp_path, monkeypatch, capsys):
     assert cli.main([str(decl), "--out", str(out)]) == 1
     assert not out.exists()
     assert "customs declarations" in capsys.readouterr().err
+
+
+def test_display_error_fails_only_that_unit(tmp_path):
+    a, b = _touch(tmp_path, "a.pdf"), _touch(tmp_path, "b.pdf")
+    rows = [PairRow("P1", inv_path=a, status=STATUS_INV_ONLY), PairRow("P2", inv_path=b, status=STATUS_INV_ONLY)]
+    seen = []
+
+    def on_row(o):
+        seen.append((o.kind, o.row.pair_id))
+        if o.kind == pipeline.OK and o.row.pair_id == "P1":
+            raise UnicodeEncodeError("cp950", "x", 0, 1, "illegal multibyte sequence")
+
+    res = pipeline.extract_rows(rows, extract_row=_data, on_row=on_row)
+    assert [d["header"]["invoice_no"] for d in res.successes] == ["b"]
+    assert len(res.failures) == 1 and res.failures[0]["source_file"] == str(a)
+    assert seen == [(pipeline.OK, "P1"), (pipeline.FAILED, "P1"), (pipeline.OK, "P2")]
+    assert [o.kind for o in res.outcomes] == [pipeline.FAILED, pipeline.OK]
+    assert len(res.summaries) == 2 and res.display_errors
+
+
+def test_strip_customs_does_not_mutate_callers_rows(tmp_path):
+    inv, decl = _touch(tmp_path, "inv.pdf"), _touch(tmp_path, "decl.pdf")
+    row = PairRow("P1", inv_path=inv, bl_path=decl, status=STATUS_INV_ONLY)
+    kept, removed = pipeline.strip_customs_declarations([row], lambda p: p.name == "decl.pdf")
+    assert row.bl_path == decl  # GUI list unchanged
+    assert kept[0] is not row and kept[0].bl_path is None and removed == [decl]

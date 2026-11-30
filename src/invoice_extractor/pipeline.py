@@ -10,7 +10,7 @@ Front ends only decide how to *show* things (stderr lines vs. the GUI log).
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -45,6 +45,8 @@ class BatchResult:
     notes: list[str] = field(default_factory=list)
     # 報單 files removed from the rows before extraction
     customs_blocked: list[Path] = field(default_factory=list)
+    # on_row display errors that were swallowed so the batch could continue
+    display_errors: list[str] = field(default_factory=list)
     written: Optional[Path] = None
 
     def as_dict(self) -> dict[str, Any]:
@@ -88,16 +90,17 @@ def strip_customs_declarations(
     seen: set[str] = set()
     kept: list[PairRow] = []
     for row in rows:
-        changed = False
+        cleared: dict[str, None] = {}
         for attr in ("inv_path", "pkl_path", "bl_path"):
             p = getattr(row, attr)
             if p and is_customs(p):
-                setattr(row, attr, None)
-                changed = True
+                cleared[attr] = None
                 if str(p) not in seen:
                     seen.add(str(p))
                     removed.append(Path(p))
-        if changed:
+        if cleared:
+            # Work on a copy: the caller's rows (the GUI pairing list) stay as shown.
+            row = replace(row, **cleared)
             if not (row.inv_path or row.pkl_path or row.bl_path):
                 continue
             row.recompute_status()
@@ -132,10 +135,34 @@ def extract_rows(
     res = BatchResult()
     rows, res.customs_blocked = strip_customs_declarations(list(rows), is_customs)
 
-    def emit(o: RowOutcome) -> None:
+    def emit(o: RowOutcome) -> Optional[Exception]:
+        """Report one outcome; a display error (e.g. console encoding) is returned."""
         res.outcomes.append(o)
-        if on_row is not None:
+        if on_row is None:
+            return None
+        try:
             on_row(o)
+        except Exception as exc:  # never let printing abort the batch
+            res.display_errors.append(f"{o.row.pair_id}: {exc}")
+            return exc
+        return None
+
+    def fail(row: PairRow, label, err: str) -> None:
+        res.failures.append(
+            {"source_file": str(label), "error": err, "meta": {"source_file": str(label)}}
+        )
+        res.summaries.append(
+            {
+                "ok": False,
+                "source": str(label),
+                "error": err,
+                "mapping_status": "全新／需規則",
+                "pair_status": row.status,
+                "format_id": None,
+                "checker_verdict": None,
+            }
+        )
+        emit(RowOutcome(FAILED, row, label=label, error=err))
 
     for row in rows:
         if row.skipped:
@@ -190,25 +217,7 @@ def extract_rows(
         try:
             data = extract_row(row, format_id=format_id)
         except Exception as exc:
-            res.failures.append(
-                {
-                    "source_file": str(label),
-                    "error": str(exc),
-                    "meta": {"source_file": str(label)},
-                }
-            )
-            res.summaries.append(
-                {
-                    "ok": False,
-                    "source": str(label),
-                    "error": str(exc),
-                    "mapping_status": "全新／需規則",
-                    "pair_status": row.status,
-                    "format_id": None,
-                    "checker_verdict": None,
-                }
-            )
-            emit(RowOutcome(FAILED, row, label=label, error=str(exc)))
+            fail(row, label, str(exc))
             continue
         if data is None:
             res.skipped.append(
@@ -224,29 +233,42 @@ def extract_rows(
         hard = data.pop("_hard")
         pair_status = data.pop("_pair_status", None) or row.status
         data.pop("_pair_id", None)
+        # Everything after a successful extract (summary, the front end's OK
+        # line, --record-run) is per unit: if it raises, only this unit is
+        # recorded as FAIL and the batch goes on (old CLI behaviour).
+        try:
+            header = data.get("header") or {}
+            meta = data.get("meta") or {}
+            summary = (
+                {
+                    "ok": True,
+                    "source": str(label),
+                    "invoice_no": header.get("invoice_no"),
+                    "amount": header.get("amount"),
+                    "item_count": len(data.get("items") or []),
+                    "format_id": meta.get("format_id"),
+                    "checker_verdict": hard["verdict"],
+                    "mapping_status": mapping_status(meta, hard["verdict"]),
+                    "pair_status": pair_status or meta.get("pair_status"),
+                    "bl_no": header.get("bl_no"),
+                    "bl_packages": header.get("bl_packages"),
+                    "bl_gross_weight_kg": header.get("bl_gross_weight_kg"),
+                    "issues": hard.get("issues") or [],
+                    "text_backend": meta.get("text_backend"),
+                    "text_backend_warning": meta.get("text_backend_warning"),
+                }
+            )
+        except Exception as exc:
+            fail(row, label, str(exc))
+            continue
         res.successes.append(data)
-        header = data.get("header") or {}
-        meta = data.get("meta") or {}
-        res.summaries.append(
-            {
-                "ok": True,
-                "source": str(label),
-                "invoice_no": header.get("invoice_no"),
-                "amount": header.get("amount"),
-                "item_count": len(data.get("items") or []),
-                "format_id": meta.get("format_id"),
-                "checker_verdict": hard["verdict"],
-                "mapping_status": mapping_status(meta, hard["verdict"]),
-                "pair_status": pair_status or meta.get("pair_status"),
-                "bl_no": header.get("bl_no"),
-                "bl_packages": header.get("bl_packages"),
-                "bl_gross_weight_kg": header.get("bl_gross_weight_kg"),
-                "issues": hard.get("issues") or [],
-                "text_backend": meta.get("text_backend"),
-                "text_backend_warning": meta.get("text_backend_warning"),
-            }
-        )
-        emit(RowOutcome(OK, row, label=label, data=data, hard=hard))
+        res.summaries.append(summary)
+        err = emit(RowOutcome(OK, row, label=label, data=data, hard=hard))
+        if err is not None:
+            res.successes.pop()
+            res.summaries.pop()
+            res.outcomes.pop()
+            fail(row, label, str(err))
 
     if res.successes:
         # Shipment-level: an RB shared by several invoices of one folder/BL counts once
