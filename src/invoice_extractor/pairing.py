@@ -273,12 +273,15 @@ _NUM_CELL = re.compile(r"^-?[\d,]*\d(?:\.\d+)?$")
 
 
 def excel_looks_empty(path: Path) -> bool:
-    """True for a blank Excel form (labels only, < 3 numeric cells).
+    """True for a blank Excel form (labels only on visible sheets, < 3 numeric cells).
 
     BHC vendors sometimes send the empty invoice/packing template next to the
     real file (4th case 6 ``SSLJP0023526  MEH6J044.xls``; mega
     ``DF_SFA006358 MEH6A036 IV PL.xls``). Form codes like ``SHGDL0219`` are
     not numeric cells. Real invoices in all BHC batches have ≥ 5.
+
+    A workbook whose sheets are all hidden is not an empty template; the
+    extractor should keep a needs_gold row instead of skipping the file.
     """
     if Path(path).suffix.lower() not in _EXCEL_SUFFIXES:
         return False
@@ -292,6 +295,10 @@ def excel_looks_empty(path: Path) -> bool:
         return False
     if str(_b or "").startswith("excel/error"):
         return False  # unreadable ≠ empty; let the extractor report the error
+    from invoice_extractor.excel_text import backend_reports_all_sheets_hidden
+
+    if backend_reports_all_sheets_hidden(_b):
+        return False  # all hidden ≠ empty template; keep a needs_gold row
     n = 0
     for line in text.splitlines():
         if line.startswith("==="):
@@ -454,7 +461,7 @@ def auto_pair(
         ):
             empty_rows.append(
                 PairRow(pair_id="", inv_path=r.path, status=STATUS_UNMATCHED, skipped=True,
-                        notes="empty Excel template (no values) — skipped")
+                        notes="empty Excel template (no visible sheet had values) — skipped")
             )
         else:
             kept_roles.append(r)

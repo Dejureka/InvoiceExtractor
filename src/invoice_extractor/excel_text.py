@@ -60,7 +60,20 @@ def workbook_to_text(path: str | Path) -> tuple[str, str]:
 _HIDDEN_SHEET_STATES = frozenset({"hidden", "veryhidden"})
 
 
+NOTE_ALL_SHEETS_HIDDEN = "所有工作表皆隱藏"
+
+
+def backend_reports_all_sheets_hidden(backend: str | None) -> bool:
+    """True when ``workbook_to_text`` found sheets but none were visible."""
+    return "+all_hidden" in str(backend or "")
+
+
 def _openpyxl_sheet_is_visible(sheet) -> bool:
+    """True if the sheet should be read.
+
+    openpyxl ``sheet_state`` is ``visible``, ``hidden``, or ``veryHidden``.
+    Unknown or missing values are treated as visible.
+    """
     state = getattr(sheet, "sheet_state", None)
     if state is None:
         return True
@@ -68,6 +81,11 @@ def _openpyxl_sheet_is_visible(sheet) -> bool:
 
 
 def _xlrd_sheet_is_visible(sheet) -> bool:
+    """True if the sheet should be read.
+
+    xlrd ``visibility`` is 0 (visible), 1 (hidden), or 2 (very hidden).
+    Unknown or unparsable values are treated as visible.
+    """
     visibility = getattr(sheet, "visibility", 0)
     try:
         return int(visibility) == 0
@@ -108,9 +126,11 @@ def _workbook_to_text_openpyxl(p: Path) -> tuple[str, str]:
 
     sheet_rows: list[tuple[str, list[list[object]]]] = []
     try:
-        for sheet in wb.worksheets:
-            if not _openpyxl_sheet_is_visible(sheet):
-                continue
+        sheets = list(wb.worksheets)
+        visible = [sheet for sheet in sheets if _openpyxl_sheet_is_visible(sheet)]
+        if sheets and not visible:
+            return "", "excel/openpyxl+all_hidden"
+        for sheet in visible:
             rows = [list(row) for row in sheet.iter_rows(values_only=True)]
             sheet_rows.append((sheet.title, rows))
     finally:
@@ -134,9 +154,11 @@ def _workbook_to_text_xlrd(p: Path) -> tuple[str, str]:
         raise ExcelUnsupportedError(f"Cannot open Excel file {p.name}: {exc}") from exc
 
     sheet_rows: list[tuple[str, list[list[object]]]] = []
-    for sheet in book.sheets():
-        if not _xlrd_sheet_is_visible(sheet):
-            continue
+    sheets = list(book.sheets())
+    visible = [sheet for sheet in sheets if _xlrd_sheet_is_visible(sheet)]
+    if sheets and not visible:
+        return "", "excel/xlrd+all_hidden"
+    for sheet in visible:
         rows: list[list[object]] = []
         for r in range(sheet.nrows):
             row_vals: list[object] = []

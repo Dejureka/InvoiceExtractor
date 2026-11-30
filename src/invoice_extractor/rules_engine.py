@@ -170,6 +170,25 @@ def extract_invoice(
             ),
         )
 
+    from invoice_extractor.excel_text import (
+        NOTE_ALL_SHEETS_HIDDEN,
+        backend_reports_all_sheets_hidden,
+    )
+
+    if kind == "excel" and backend_reports_all_sheets_hidden(backend):
+        return ExtractResult(
+            header=Header(),
+            items=[],
+            meta=Meta(
+                source_file=str(path),
+                text_backend=backend or "",
+                confidence="needs_gold",
+                needs_gold=True,
+                notes=NOTE_ALL_SHEETS_HIDDEN,
+                source_kind=kind,
+            ),
+        )
+
     if needs_ocr:
         return ExtractResult(
             header=Header(),
