@@ -137,3 +137,74 @@ def test_workbook_to_text_xls(tmp_path: Path):
     assert "=== Sheet: INV ===" in text
     assert "Invoice No\tAmount\tCurrency" in text
     assert "XLS-DEMO-001" in text
+
+
+VISIBLE_TOKEN = "VISIBLE_SHEET_TOKEN_AAAA"
+HIDDEN_TOKEN = "HIDDEN_SHEET_TOKEN_BBBB"
+VERY_HIDDEN_TOKEN = "VERY_HIDDEN_SHEET_TOKEN_CCCC"
+
+
+def _write_visibility_xlsx(path: Path) -> Path:
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "VisibleInv"
+    ws.append(["Invoice No", "Amount"])
+    ws.append(["VIS-001", VISIBLE_TOKEN])
+    hidden = wb.create_sheet("HiddenCalc")
+    hidden.append(["Secret"])
+    hidden.append([HIDDEN_TOKEN])
+    hidden.sheet_state = "hidden"
+    very = wb.create_sheet("VeryHiddenCalc")
+    very.append(["Secret"])
+    very.append([VERY_HIDDEN_TOKEN])
+    very.sheet_state = "veryHidden"
+    wb.save(path)
+    wb.close()
+    return path
+
+
+def _write_visibility_xls(path: Path) -> Path:
+    xlwt = pytest.importorskip("xlwt")
+    wb = xlwt.Workbook()
+    visible = wb.add_sheet("VisibleInv")
+    visible.write(0, 0, "Invoice No")
+    visible.write(0, 1, "Amount")
+    visible.write(1, 0, "VIS-001")
+    visible.write(1, 1, VISIBLE_TOKEN)
+    hidden = wb.add_sheet("HiddenCalc")
+    hidden.write(0, 0, "Secret")
+    hidden.write(1, 0, HIDDEN_TOKEN)
+    hidden.visibility = 1
+    very = wb.add_sheet("VeryHiddenCalc")
+    very.write(0, 0, "Secret")
+    very.write(1, 0, VERY_HIDDEN_TOKEN)
+    very.visibility = 2
+    wb.save(str(path))
+    return path
+
+
+def test_workbook_to_text_skips_hidden_and_veryhidden_xlsx(tmp_path: Path):
+    xlsx = _write_visibility_xlsx(tmp_path / "mixed_vis.xlsx")
+    text, backend = workbook_to_text(xlsx)
+    assert backend == "excel/openpyxl"
+    assert "=== Sheet: VisibleInv ===" in text
+    assert "VIS-001" in text
+    assert VISIBLE_TOKEN in text
+    assert "=== Sheet: HiddenCalc ===" not in text
+    assert "=== Sheet: VeryHiddenCalc ===" not in text
+    assert HIDDEN_TOKEN not in text
+    assert VERY_HIDDEN_TOKEN not in text
+
+
+def test_workbook_to_text_skips_hidden_and_veryhidden_xls(tmp_path: Path):
+    pytest.importorskip("xlrd")
+    xls = _write_visibility_xls(tmp_path / "mixed_vis.xls")
+    text, backend = workbook_to_text(xls)
+    assert backend == "excel/xlrd"
+    assert "=== Sheet: VisibleInv ===" in text
+    assert "VIS-001" in text
+    assert VISIBLE_TOKEN in text
+    assert "=== Sheet: HiddenCalc ===" not in text
+    assert "=== Sheet: VeryHiddenCalc ===" not in text
+    assert HIDDEN_TOKEN not in text
+    assert VERY_HIDDEN_TOKEN not in text
