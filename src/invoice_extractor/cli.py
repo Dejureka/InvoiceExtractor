@@ -177,45 +177,49 @@ def cmd_extract(args: argparse.Namespace) -> int:
             write_extract(data, Path(args.out))
         return 0 if cmp["verdict"] == "pass" and not cmp.get("diffs") else 1
 
-    from invoice_extractor.pairing import (
-        STATUS_BL_ONLY,
-        STATUS_PKL_ONLY,
-        auto_pair,
-        extract_pair_row,
+    from invoice_extractor import pipeline
+    from invoice_extractor.customs.detect import (
+        CUSTOMS_SKIP_MESSAGE,
+        split_customs_declarations,
     )
+    from invoice_extractor.pairing import auto_pair
 
-    successes: list[dict] = []
-    failures: list[dict] = []
+    # 報單 PDFs are not invoices: drop them before pairing so they can never be
+    # paired in as an invoice / BL either.
+    pdfs, customs = split_customs_declarations(pdfs)
+    for c in customs:
+        print(f"SKIP {c}: {CUSTOMS_SKIP_MESSAGE}", file=sys.stderr)
+    if not pdfs:
+        print(
+            f"Nothing to write: all {len(customs)} file(s) are customs declarations "
+            "(報單); no workbook written.",
+            file=sys.stderr,
+        )
+        return 1
+
     # BL / arrival PDFs are paired into INV rows (or become 僅 提單 Summary rows).
     # Pure BL batch still works via --doc-type bl (dedicated BL sheet).
     pairs = auto_pair(pdfs)
     print(f"Paired {len(pairs)} unit(s) from {len(pdfs)} PDF(s)", file=sys.stderr)
 
-    for row in pairs:
-        # Skip PKL-only; BL-only is kept (Summary BL columns).
-        if row.skipped or row.status == STATUS_PKL_ONLY or (
-            row.pkl_path and not row.inv_path and not row.bl_path
-        ):
+    def on_row(o: pipeline.RowOutcome) -> None:
+        row = o.row
+        if o.kind in (pipeline.SKIP_USER, pipeline.SKIP_PKL_ONLY):
             print(
                 f"SKIP {row.pair_id}: {row.status} "
                 f"inv={row.display_inv} pkl={row.display_pkl} bl={row.display_bl}"
                 + (f" ({row.notes})" if getattr(row, "notes", "") else ""),
                 file=sys.stderr,
             )
-            continue
-        label = row.inv_path or row.bl_path or row.pkl_path
-        try:
-            data = extract_pair_row(row, format_id=args.format)
-            if data is None:
-                print(f"SKIP {row.pair_id}: empty", file=sys.stderr)
-                continue
-            hard = data.pop("_hard")
-            data.pop("_pair_status", None)
-            data.pop("_pair_id", None)
+        elif o.kind == pipeline.SKIP_EMPTY:
+            print(f"SKIP {row.pair_id}: empty", file=sys.stderr)
+        elif o.kind == pipeline.FAILED:
+            print(f"FAIL {o.label}: {o.error}", file=sys.stderr)
+        elif o.kind == pipeline.OK:
+            data, hard, label = o.data, o.hard, o.label
             warn = data["meta"].get("text_backend_warning")
             if warn:
                 print(f"WARNING: {Path(label).name}: {warn}", file=sys.stderr)
-            successes.append(data)
             h = data.get("header") or {}
             print(
                 f"OK {row.pair_id} {Path(label).name}: "
@@ -246,15 +250,11 @@ def cmd_extract(args: argparse.Namespace) -> int:
                     conn.close()
                 except Exception as e:
                     print(f"(run log skipped: {e})", file=sys.stderr)
-        except Exception as e:
-            failures.append(
-                {
-                    "source_file": str(label),
-                    "error": str(e),
-                    "meta": {"source_file": str(label)},
-                }
-            )
-            print(f"FAIL {label}: {e}", file=sys.stderr)
+
+    batch = pipeline.extract_rows(pairs, format_id=args.format, on_row=on_row)
+    successes, failures = batch.successes, batch.failures
+    for c in batch.customs_blocked:
+        print(f"SKIP {c}: {CUSTOMS_SKIP_MESSAGE}", file=sys.stderr)
 
     if not successes:
         # Same guard as the GUI: never overwrite an existing Result with an empty one.
@@ -268,10 +268,7 @@ def cmd_extract(args: argparse.Namespace) -> int:
             )
         return 1
 
-    # Shipment-level: an RB shared by several invoices of one folder/BL counts once
-    from invoice_extractor.pairing import dedupe_shared_packing_units
-
-    for msg in dedupe_shared_packing_units(successes):
+    for msg in batch.notes:
         print(f"NOTE {msg}", file=sys.stderr)
 
     # Default Excel: always InvoiceExtract_Result.xlsx at tool root (unless --out)
@@ -280,14 +277,10 @@ def cmd_extract(args: argparse.Namespace) -> int:
     else:
         out = default_result_path()
 
+    written = pipeline.write_batch(batch, out)
     if is_json_out(out):
-        if len(successes) == 1:
-            written = write_extract(successes[0], out)
-        else:
-            written = write_extracts(successes, out, failures=failures)
         print(f"Wrote {written}")
     else:
-        written = write_extracts(successes, out, failures=failures)
         print(f"Wrote {written} ({len(successes)} invoice(s), {len(failures)} failed)")
 
     for data in successes:
@@ -434,6 +427,35 @@ def cmd_ocr_pdf(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_extract_customs(args: argparse.Namespace) -> int:
+    """Extract Taiwan 報單 PDFs -> CustomsExtract_Result.xlsx (or JSON)."""
+    from invoice_extractor.customs.batch import run_customs_batch
+
+    pdfs, path_errors = collect_pdfs(list(getattr(args, "pdfs", None) or []))
+    for err in path_errors:
+        print(err, file=sys.stderr)
+
+    def on_file(kind: str, pdf: Path, detail) -> None:
+        if kind == "skip":
+            print(f"SKIP {pdf}: {detail}", file=sys.stderr)
+        elif kind == "fail":
+            print(f"FAIL {pdf}: {detail}", file=sys.stderr)
+        else:
+            dec = detail
+            print(
+                f"OK {pdf.name}: decl={dec.declaration_no} bl={dec.bl_no} "
+                f"pkg={dec.packages} gw={dec.gross_weight_kg} lines={len(dec.lines)} "
+                f"incoterm={dec.incoterm} uncertain={len(dec.uncertain)}"
+            )
+
+    res = run_customs_batch(pdfs, Path(args.out) if args.out else None, on_file=on_file)
+    if res.written is None:
+        print("No customs declarations extracted; no workbook written.", file=sys.stderr)
+        return 1
+    print(f"Wrote {res.written} ({len(res.declarations)} declaration(s))")
+    return 1 if res.failures else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="invoice_extractor",
@@ -491,9 +513,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--doc-type",
-        choices=["invoice", "bl"],
+        choices=["invoice", "bl", "customs"],
         default="invoice",
-        help="invoice (default) or bl (arrival notice / HBL / B/L)",
+        help=(
+            "invoice (default), bl (arrival notice / HBL / B/L) or customs "
+            "(Taiwan 報單 -> CustomsExtract_Result.xlsx)"
+        ),
     )
     return p
 
@@ -523,6 +548,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_ocr_pdf(args)
     if getattr(args, "doc_type", "invoice") == "bl":
         return cmd_extract_bl(args)
+    if getattr(args, "doc_type", "invoice") == "customs":
+        return cmd_extract_customs(args)
     return cmd_extract(args)
 
 

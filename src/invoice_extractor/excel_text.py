@@ -13,6 +13,7 @@ SKIP_INPUT_NAMES = frozenset(
         "invoiceextract_result.xlsx",
         "invoiceextract_template.xlsx",
         "blextract_result.xlsx",
+        "customsextract_result.xlsx",
     }
 )
 
