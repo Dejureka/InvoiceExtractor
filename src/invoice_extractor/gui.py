@@ -801,7 +801,8 @@ def run_gui() -> None:
 
                     def ok() -> None:
                         for line in gui_views.customs_summary_lines(
-                            res.declarations, res.not_customs, res.failures, res.written
+                            res.declarations, res.not_customs, res.failures, res.written,
+                            res.no_text_layer,
                         ):
                             self._customs_logln(line)
                         _auto_open_result(

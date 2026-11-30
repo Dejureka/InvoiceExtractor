@@ -13,12 +13,15 @@ from typing import Callable, Optional
 from invoice_extractor.customs.extract import CustomsDeclaration
 
 NOT_CUSTOMS_MESSAGE = "不是報單（認不出報單格式）"
+NO_TEXT_LAYER_MESSAGE = "沒有文字層（可能是掃描檔），無法判斷是不是報單；報單請用電子 PDF"
 
 
 @dataclass
 class CustomsBatch:
     declarations: list[CustomsDeclaration] = field(default_factory=list)
     not_customs: list[Path] = field(default_factory=list)
+    # subset of not_customs: PDFs without any text layer (e.g. scans)
+    no_text_layer: list[Path] = field(default_factory=list)
     failures: list[tuple[Path, str]] = field(default_factory=list)
     written: Optional[Path] = None
 
@@ -51,7 +54,11 @@ def run_customs_batch(
         p = Path(p)
         if not detect.is_customs_declaration_file(p):
             res.not_customs.append(p)
-            emit("skip", p, NOT_CUSTOMS_MESSAGE)
+            if p.suffix.lower() == ".pdf" and p.is_file() and not detect.has_text_layer(p):
+                res.no_text_layer.append(p)
+                emit("skip", p, NO_TEXT_LAYER_MESSAGE)
+            else:
+                emit("skip", p, NOT_CUSTOMS_MESSAGE)
             continue
         try:
             dec = cx.extract_customs(p)

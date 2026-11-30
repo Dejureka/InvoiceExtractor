@@ -44,7 +44,7 @@ def status_for_view(view: str | None, invoice_status: str) -> str:
     return invoice_status
 
 
-def customs_summary_lines(declarations, not_customs, failures, written) -> list[str]:
+def customs_summary_lines(declarations, not_customs, failures, written, no_text_layer=()) -> list[str]:
     """Log lines after a 報單 batch (GUI)."""
     from pathlib import Path
 
@@ -56,8 +56,10 @@ def customs_summary_lines(declarations, not_customs, failures, written) -> list[
         )
         for u in d.uncertain:
             lines.append(f"    需確認: {u}")
+    scans = {str(p) for p in no_text_layer}
     for p in not_customs:
-        lines.append(f"SKIP {Path(p).name}: 不是報單")
+        why = "沒有文字層（掃描檔？報單請用電子 PDF）" if str(p) in scans else "不是報單"
+        lines.append(f"SKIP {Path(p).name}: {why}")
     for p, err in failures:
         lines.append(f"FAIL {Path(p).name}: {err}")
     return lines

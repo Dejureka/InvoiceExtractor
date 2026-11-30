@@ -61,6 +61,13 @@ _REF_LINE = re.compile(r"^(?:INV(?:OICE)?\.?\s*NO\.?|P/?O\s*NO\.?)\s*[:：]", re
 _LEFTOVER = re.compile(r"^[\s()（）\[\]]*(?:[A-Za-z]+\.?)?[\s()（）\[\]]*$")
 _CODE_TOKEN = re.compile(r"^(?=.*[0-9])[A-Z0-9][A-Z0-9\-_/.]{4,}$")
 
+SUM_TOLERANCE = 0.01 + 1e-9
+
+# A "PN" that is really a size / spec, e.g. "φ6mm", "19.7mmx1.4mm", "40KW".
+_SPEC_LIKE = re.compile(
+    r"[φΦ∅⌀]|^[0-9.,]+\s*(?:mm|cm|m|kg|g|kw|w|v|a|hp)\b|[0-9]\s*[x×*]\s*[0-9]", re.I
+)
+
 INCOTERMS = frozenset(
     "EXW FCA FAS FOB CFR CIF CPT CIP DAP DPU DAT DDP DDU C&F C&I".split()
 )
@@ -235,6 +242,14 @@ def _finish_line(cur: dict, dec: CustomsDeclaration) -> None:
         dec.uncertain.append(f"{tag}: PN 找不到（沒有 P/N 標籤，第一行也不像料號）")
     elif pn_src in ("P#", "DRAWING NO"):
         dec.uncertain.append(f"{tag}: PN 取自「{pn_src}」= {ln.part_no}")
+    elif pn_src == "first":
+        dec.uncertain.append(f"{tag}: PN 取自沒有標籤的第一行 = {ln.part_no}")
+    if ln.part_no and _SPEC_LIKE.search(ln.part_no):
+        dec.uncertain.append(f"{tag}: PN 看起來像尺寸／規格 = {ln.part_no}")
+    if ln.description and ln.description != ln.group_text:
+        words = ln.description.split()
+        if len(words) == 1 and _CODE_TOKEN.match(words[0]):
+            dec.uncertain.append(f"{tag}: Des 只有一個料號／圖號 = {ln.description}")
     if ln.unit_price is None:
         dec.uncertain.append(f"{tag}: 單價（Unt）讀不到，Amt 空白")
     if not ln.hs_code:
@@ -368,7 +383,6 @@ def _check(dec: CustomsDeclaration, text: str) -> None:
     amts = [ln.amount for ln in dec.lines if ln.amount is not None]
     if len(amts) == len(dec.lines) and dec.currency:
         total = sum(float(a) for a in amts)
-        head = text.split("海關監管編號")[0] if "海關監管編號" in text else text[:3000]
         head_all = "\n".join(text.splitlines()[:25])
         cands = [
             _num(m.group(2))
@@ -384,12 +398,12 @@ def _check(dec: CustomsDeclaration, text: str) -> None:
             run += float(c)
             sums.append(round(run, 2))
         cands = cands + sums[1:]
-        tol = lambda c: max(1.0, abs(c) * 0.0005)  # noqa: E731
-        if not any(abs(total - c) <= tol(c) for c in cands):
+        # Header boxes print 2 decimals, so Σ of exact Qty×Unt is within half
+        # a cent of the right box; allow one cent.
+        if not any(abs(total - c) <= SUM_TOLERANCE for c in cands):
             dec.uncertain.append(
                 f"Σ(Qty×Unt)={total:,.2f} {dec.currency} 對不上表頭金額 {cands}"
             )
-        del head
 
 
 def parse_customs_text(text: str, source_file: str = "") -> CustomsDeclaration:

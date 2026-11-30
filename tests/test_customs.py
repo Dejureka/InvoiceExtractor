@@ -276,3 +276,72 @@ def test_batch_reports_failures_and_writes_the_rest(tmp_path: Path, monkeypatch)
     res = run_customs_batch([tmp_path / "good.pdf", tmp_path / "bad.pdf"], out)
     assert res.written == out and len(res.declarations) == 1
     assert res.failures == [(tmp_path / "bad.pdf", "broken")]
+
+
+# --- round 2 -----------------------------------------------------------------
+
+DOMESTIC_INVOICE = """\
+                     測試電機股份有限公司  統一發票（三聯式）
+     發票號碼 AB-12345678        中華民國 115/11/05        統一編號 12345678
+     品名                     數量      單價       金額
+     風扇馬達 FM-100            10      1,200     12,000
+       稅則 8501.10.00.00-1
+     銷售額合計                                  12,000
+     營業稅                                         600
+     總計                                        12,600
+     備註(1) 貨物請於三日內驗收
+     備註(2) 付款條件：月結 30 天
+     附件(3) 出貨單
+"""
+
+
+def test_domestic_invoice_with_numbered_notes_is_not_blocked():
+    sig = customs_signals(DOMESTIC_INVOICE)
+    # CCC code + ROC date + 營業稅 are there, but no 報單 box labels / title
+    assert sig["ccc_code"] and sig["roc_date"] and sig["tax"]
+    assert sig["numbered_boxes"] == []
+    assert not looks_like_customs_declaration(DOMESTIC_INVOICE)
+
+
+def test_box_labels_never_join_across_lines():
+    text = "主提單號碼\n(8) 分提單號碼\n(9)"
+    assert customs_signals(text)["numbered_boxes"] == []
+    assert customs_signals("主 提 單 號 碼 (8)  分提單號碼(9)")["numbered_boxes"] == [
+        "主提單號碼(8)", "分提單號碼(9)"
+    ]
+
+
+def test_batch_says_no_text_layer_for_scans(tmp_path: Path, monkeypatch):
+    from invoice_extractor.customs import batch as cb
+
+    scan = tmp_path / "scan.pdf"
+    scan.write_bytes(b"%PDF")
+    monkeypatch.setattr(detect, "is_customs_declaration_file", lambda p: False)
+    monkeypatch.setattr(detect, "has_text_layer", lambda p: False)
+    msgs = []
+    res = cb.run_customs_batch([scan], tmp_path / "c.xlsx", on_file=lambda k, p, d: msgs.append(d))
+    assert res.no_text_layer == [scan] and msgs == [cb.NO_TEXT_LAYER_MESSAGE]
+    monkeypatch.setattr(detect, "has_text_layer", lambda p: True)
+    msgs.clear()
+    cb.run_customs_batch([scan], tmp_path / "c.xlsx", on_file=lambda k, p, d: msgs.append(d))
+    assert msgs == [cb.NOT_CUSTOMS_MESSAGE]
+
+
+def test_sum_tolerance_is_one_cent():
+    ok = DECL.replace("1,250.00", "1,075.01")
+    assert not any("對不上" in u for u in parse_customs_text(ok, "x.pdf").uncertain)
+    off = DECL.replace("1,250.00", "1,075.02")
+    assert any("對不上" in u for u in parse_customs_text(off, "x.pdf").uncertain)
+
+
+def test_round2_flags_first_line_pn_spec_pn_and_code_only_des():
+    d = parse_customs_text(DECL, "x.pdf")
+    assert any(u.startswith("ITEM 2: PN 取自沒有標籤的第一行") for u in d.uncertain)
+    spec = DECL.replace("P/N: AB1234X (ZZ999)", "P/N: φ8mm           ")
+    d2 = parse_customs_text(spec, "x.pdf")
+    assert d2.lines[0].part_no == "φ8mm"
+    assert any("尺寸／規格" in u for u in d2.uncertain)
+    code = DECL.replace("    FILTER ELEMENT    ", "    9ZZ12345A         ")
+    d3 = parse_customs_text(code, "x.pdf")
+    assert d3.lines[0].description == "9ZZ12345A"
+    assert any(u.startswith("ITEM 1: Des 只有一個料號／圖號") for u in d3.uncertain)

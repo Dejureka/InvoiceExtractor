@@ -31,9 +31,37 @@ TITLE_MARKERS: tuple[str, ...] = (
 )
 # 報單類別 code + name as printed on the form, e.g. "G1外貨進口".
 _DECL_TYPE = re.compile(r"[A-Z][0-9](外貨|國貨|保稅|本地)\S{0,6}?(進口|出口)")
-# B. Numbered form boxes: a CJK label followed by its box number, e.g.
-#    "主提單號碼(8)", "離岸價格(17)". Counted when >= MIN_NUMBERED_BOXES.
-_NUMBERED_BOX = re.compile(r"[\u4e00-\u9fff]{2,10}[(（][0-9]{1,2}[)）]")
+# B. Numbered form boxes: a *known* declaration box label followed by its box
+#    number on the same line, e.g. "主提單號碼(8)", "離 岸 價 格 (17)".
+#    Generic "中文(1)" text (備註(1)(2) on a domestic invoice) never counts.
+#    Counted when >= MIN_NUMBERED_BOXES distinct labels are found.
+BOX_LABELS: tuple[str, ...] = (
+    "報單號碼",
+    "主提單號碼",
+    "分提單號碼",
+    "海關監管編號",
+    "離岸價格",
+    "出廠價格",
+    "起岸價格",
+    "完稅價格",
+    "納稅義務人",
+    "賣方",
+    "收單關別",
+    "轉自關別",
+    "運輸方式",
+    "通關方式",
+    "起運口岸",
+    "進口日期",
+    "出口日期",
+    "報關人",
+    "貨物存放處所",
+    "稅則號別",
+    "生產國別",
+    "統計方式",
+)
+_NUMBERED_BOX = re.compile(
+    "(" + "|".join(BOX_LABELS) + r")[(（][0-9]{1,2}[)）]"
+)
 MIN_NUMBERED_BOXES = 2
 # C. Taiwan CCC code with check digit, e.g. "7407.10.30.00-7".
 _CCC_CODE = re.compile(r"(?<![0-9.])[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{2}-[0-9](?![0-9])")
@@ -91,7 +119,14 @@ def customs_signals(text: str) -> dict[str, list[str]]:
     title += [m.group(0) for m in _DECL_TYPE.finditer(flat)]
     return {
         "title": title,
-        "numbered_boxes": sorted({m.group(0) for m in _NUMBERED_BOX.finditer(flat)}),
+        # per line: spacing inside a line is dropped, but two lines never join
+        "numbered_boxes": sorted(
+            {
+                m.group(0)
+                for line in raw.splitlines()
+                for m in _NUMBERED_BOX.finditer(_normalise(line))
+            }
+        ),
         "ccc_code": sorted({m.group(0) for m in _CCC_CODE.finditer(raw)}),
         "fields": [m for m in FIELD_MARKERS if m in flat],
         "roc_date": sorted({m.group(0) for m in _ROC_DATE.finditer(raw)}),
@@ -150,6 +185,17 @@ def is_customs_declaration_file(path: str | Path) -> bool:
     except OSError:
         return False
     return _cached_file_check(key, st.st_mtime_ns, st.st_size)
+
+
+def has_text_layer(path: str | Path) -> bool:
+    """True when the PDF's text layer has any text (False on read errors)."""
+    from invoice_extractor.text_layer import extract_layout_text
+
+    try:
+        text, _backend, _needs_ocr = extract_layout_text(Path(path))
+    except Exception:
+        return False
+    return bool((text or "").strip())
 
 
 def split_customs_declarations(
