@@ -25,16 +25,21 @@ from typing import Any, Optional
 
 _NUM = r"[0-9][0-9,]*(?:\.[0-9]+)?"
 _DECL_NO = re.compile(r"\b([A-Z]{2}/[ A-Z0-9]*/[0-9]{2}/[0-9A-Z]{3}/[0-9]{5})\b")
-_MBL = re.compile(r"主提單號碼[(（]8[)）][ \t]*(\S*)")
-_HBL = re.compile(r"分提單號碼[(（]9[)）][ \t]*(\S*)")
+# The box value is printed right after its label (one space on the form); a
+# token further right belongs to the next box, e.g. the 運費 amount.
+_MBL = re.compile(r"主提單號碼[(（]8[)）][ \t]{0,3}(\S*)")
+_HBL = re.compile(r"分提單號碼[(（]9[)）][ \t]{0,3}(\S*)")
+_AMOUNT_TOKEN = re.compile(r"^[0-9][0-9,]*\.[0-9]{2}$")
 _BOX17 = re.compile(r"[(（]17[)）]\s*([A-Z]{3})\s+(" + _NUM + ")")
 _HEADER_AMT = re.compile(r"\b([A-Z]{3})\s+(" + _NUM + r")\s*$")
 _PKG_LINE = re.compile(
     r"^\s*(?P<n>[0-9][0-9,]*)\s+(?P<unit>[A-Z]{2,4})\s{6,}(?P<gw>" + _NUM + r")\s*KGM\s*$"
 )
+# Fallback 件數 line: left/middle column "<count> <unit>" with nothing else.
+_PKG_LOOSE = re.compile(r"^\s{10,40}(?P<n>[0-9][0-9,]*)\s+(?P<unit>[A-Z]{2,4})\s*$")
 _ITEM_LINE = re.compile(
     r"^\s{0,6}(?P<no>[0-9]{1,3})\s{2,}(?P<country>[A-Z][A-Z .,'&()]*?)-\s*(?P<cc>[A-Z]{2})\b"
-    r"(?P<mid>.*?)\s(?P<cur>[A-Z]{3})\s+(?P<term>[A-Z&]{3})\s+(?P<nw>" + _NUM + r")\s*KGM"
+    r"(?P<mid>.*?)\s(?P<cur>[A-Z]{3})(?:\s+(?P<term>[A-Z&]{3}))?\s+(?P<nw>" + _NUM + r")\s*KGM"
     r"\s+(?P<twd>[0-9][0-9,]*)\s+(?P<rate>\S+)\s+(?P<code>[0-9]+)\s*$"
 )
 _CCC = re.compile(r"(?<![0-9.])[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{2}-[0-9](?![0-9])")
@@ -67,6 +72,15 @@ SUM_TOLERANCE = 0.01 + 1e-9
 _SPEC_LIKE = re.compile(
     r"[φΦ∅⌀]|^[0-9.,]+\s*(?:mm|cm|m|kg|g|kw|w|v|a|hp)\b|[0-9]\s*[x×*]\s*[0-9]", re.I
 )
+
+# Footer wording that never belongs to a goods description.
+_FOOTER_WORDS: tuple[str, ...] = ("營業稅", "推廣貿易服務費", "報關行", "專責人員", "繳稅")
+
+# Which header money boxes Σ(Qty×Unt) must equal, by incoterm group.
+# E/F terms: the box-17 value. C terms: box 17 plus the freight / insurance
+# boxes printed after it. D terms / unknown: those, or the total box.
+_E_F_TERMS = frozenset("EXW FCA FAS FOB".split())
+_C_TERMS = frozenset("CFR C&F CPT CIF CIP C&I".split())
 
 INCOTERMS = frozenset(
     "EXW FCA FAS FOB CFR CIF CPT CIP DAP DPU DAT DDP DDU C&F C&I".split()
@@ -133,26 +147,48 @@ def _hs11(ccc: str) -> str:
     return re.sub(r"[^0-9]", "", ccc)
 
 
+def _bl_token(tok: str) -> bool:
+    """A plausible B/L number token (not empty, a label, or a money amount)."""
+    return bool(tok) and not _CJK.search(tok) and not _AMOUNT_TOKEN.match(tok)
+
+
+def _pkg_line_index(lines: list[str]) -> tuple[Optional[int], bool]:
+    """Index of the 件數／毛重 line and whether it is the standard form.
+
+    Falls back to a left-column ``<count> <unit>`` line without the weight
+    only when no standard line exists, so the footer is still recognised.
+    """
+    for i, ln in enumerate(lines):
+        if _PKG_LINE.match(ln):
+            return i, True
+    for i, ln in enumerate(lines):
+        if _PKG_LOOSE.match(ln):
+            return i, False
+    return None, False
+
+
 def _parse_header(dec: CustomsDeclaration, lines: list[str]) -> None:
     text = "\n".join(lines)
     m = _DECL_NO.search(text)
     if m:
         dec.declaration_no = re.sub(r"\s+", " ", m.group(1))
     m = _MBL.search(text)
-    if m and m.group(1) and not m.group(1).startswith("分提單"):
+    if m and _bl_token(m.group(1)):
         dec.master_bl_no = m.group(1)
     m = _HBL.search(text)
-    if m and m.group(1) and not _CJK.search(m.group(1)):
+    if m and _bl_token(m.group(1)):
         dec.house_bl_no = m.group(1)
     dec.bl_no = dec.house_bl_no or dec.master_bl_no
 
-    for ln in lines:
-        m = _PKG_LINE.match(ln)
-        if m:
-            dec.packages = _num(m.group("n"))
-            dec.package_unit = m.group("unit")
+    i, standard = _pkg_line_index(lines)
+    if i is not None:
+        m = (_PKG_LINE if standard else _PKG_LOOSE).match(lines[i])
+        dec.packages = _num(m.group("n"))
+        dec.package_unit = m.group("unit")
+        if standard:
             dec.gross_weight_kg = _num(m.group("gw"))
-            break
+        else:
+            dec.uncertain.append("件數那一行沒有毛重（格式跟一般報單不同）")
 
     # 納稅義務人 / 賣方 block: from 海關監管編號 down to the seller-code line.
     start = next((i for i, ln in enumerate(lines) if "海關監管編號" in ln), None)
@@ -250,6 +286,10 @@ def _finish_line(cur: dict, dec: CustomsDeclaration) -> None:
         words = ln.description.split()
         if len(words) == 1 and _CODE_TOKEN.match(words[0]):
             dec.uncertain.append(f"{tag}: Des 只有一個料號／圖號 = {ln.description}")
+    if any(w in t for t in own for w in _FOOTER_WORDS):
+        dec.uncertain.append(f"{tag}: Des 可能混入頁尾文字（請核對）")
+    if ln.incoterm is None:
+        dec.uncertain.append(f"{tag}: 這一行沒有 incoterm（用整份報單的）")
     if ln.unit_price is None:
         dec.uncertain.append(f"{tag}: 單價（Unt）讀不到，Amt 空白")
     if not ln.hs_code:
@@ -259,28 +299,50 @@ def _finish_line(cur: dict, dec: CustomsDeclaration) -> None:
     dec.lines.append(ln)
 
 
+PAGE_BREAK = "\f"
+
+
 def _parse_lines(dec: CustomsDeclaration, lines: list[str]) -> None:
+    """``lines`` may contain PAGE_BREAK entries between pages."""
     cur: Optional[dict] = None
     group: list[str] = []
     in_group = False
-    skip_zone = False
+    # None | "footer" (after the 件數 line, up to the page end) |
+    # "page_top" (new page, up to its header / first item)
+    skip_zone: Optional[str] = None
     awaiting_detail = False
+    pkg_i, _std = _pkg_line_index([ln for ln in lines if ln != PAGE_BREAK])
+    real_i = -1
     for raw in lines:
-        if _PKG_LINE.match(raw):
-            skip_zone = True
+        if raw == PAGE_BREAK:
+            if skip_zone is not None:
+                skip_zone = "page_top"
+            continue
+        real_i += 1
+        if real_i == pkg_i:
+            skip_zone = "footer"
             continue
         if _is_page_header(raw, dec):
-            skip_zone = False
+            skip_zone = None
             continue
-        if skip_zone:
-            continue
+        if skip_zone is not None:
+            im = _ITEM_LINE.match(raw)
+            if skip_zone == "page_top" and (raw.strip() == "*" or im):
+                # continuation page without a reprinted header: items resume
+                skip_zone = None
+            else:
+                if im:
+                    dec.uncertain.append(
+                        f"ITEM {int(im.group('no'))} 在頁尾／頁首區被略過（請核對）"
+                    )
+                continue
         if _TOTAL_LINE.match(raw):
             if cur:
                 _finish_line(cur, dec)
                 cur = None
             continue
         m = _ITEM_LINE.match(raw)
-        if m and m.group("term") in INCOTERMS:
+        if m and (m.group("term") is None or m.group("term") in INCOTERMS):
             if cur:
                 _finish_line(cur, dec)
             cur = {
@@ -317,8 +379,9 @@ def _parse_lines(dec: CustomsDeclaration, lines: list[str]) -> None:
         if awaiting_detail:
             awaiting_detail = False
             ln = cur["line"]
-            pq = _PRICE_QTY.search(raw)
             hs = _CCC.search(raw)
+            # unit price / qty sit right of the HS code; never read into it
+            pq = _PRICE_QTY.search(raw, hs.end()) if hs else _PRICE_QTY.search(raw)
             if pq:
                 ln.unit_price = _num(pq.group("price"))
                 ln.qty = _num(pq.group("qty"))
@@ -353,9 +416,11 @@ def _check(dec: CustomsDeclaration, text: str) -> None:
     dec.incoterm = next(iter(terms)) if len(terms) == 1 else None
     dec.currency = next(iter(curs)) if len(curs) == 1 else None
     if len(terms) > 1:
-        dec.uncertain.append(f"incoterm 不只一種：{sorted(terms)}")
+        dec.uncertain.append(
+            f"incoterm 不只一種（每份報單應只有一種，各行照原樣輸出）：{sorted(terms)}"
+        )
     if len(curs) > 1:
-        dec.uncertain.append(f"幣別不只一種：{sorted(curs)}")
+        dec.uncertain.append(f"幣別不只一種，沒有做 Σ 金額校驗：{sorted(curs)}")
     for name, val in (
         ("報單號碼", dec.declaration_no),
         ("提單號碼", dec.bl_no),
@@ -378,39 +443,65 @@ def _check(dec: CustomsDeclaration, text: str) -> None:
     nums = [ln.item for ln in dec.lines]
     if nums != list(range(1, len(nums) + 1)):
         dec.uncertain.append(f"ITEM 編號不連續：{nums}")
-    # Cross-check: Σ Qty×Unt should equal one of the header money boxes
-    # (box 17 FOB/EXW value, or the CIF total) in the line currency.
+    # Cross-check: Σ Qty×Unt against the header money box(es) its incoterm implies.
     amts = [ln.amount for ln in dec.lines if ln.amount is not None]
     if len(amts) == len(dec.lines) and dec.currency:
         total = sum(float(a) for a in amts)
-        head_all = "\n".join(text.splitlines()[:25])
-        cands = [
-            _num(m.group(2))
-            for m in re.finditer(r"\b([A-Z]{3})\s+(" + _NUM + r")", head_all)
-            if m.group(1) == dec.currency
-        ]
-        cands = [c for c in cands if c]
-        # CIF-type lines = box 17 + freight + insurance (+ adjustments):
-        # also accept running sums of the header amounts in print order.
-        run = 0.0
-        sums = []
-        for c in cands:
-            run += float(c)
-            sums.append(round(run, 2))
-        cands = cands + sums[1:]
-        # Header boxes print 2 decimals, so Σ of exact Qty×Unt is within half
-        # a cent of the right box; allow one cent.
-        if not any(abs(total - c) <= SUM_TOLERANCE for c in cands):
+        cands = sum_candidates(text, dec.currency, dec.incoterm)
+        if not cands:
+            dec.uncertain.append(f"表頭找不到 {dec.currency} 金額，沒有做 Σ 金額校驗")
+        elif not any(abs(total - c) <= SUM_TOLERANCE for c in cands):
             dec.uncertain.append(
                 f"Σ(Qty×Unt)={total:,.2f} {dec.currency} 對不上表頭金額 {cands}"
             )
 
 
+def sum_candidates(text: str, currency: str, incoterm: Optional[str]) -> list[float]:
+    """Header amounts Σ(Qty×Unt) may equal, for this currency and incoterm.
+
+    Header money boxes print in order: box 17 (FOB/EXW... value), then
+    freight, insurance, adjustments, and the total box last. Only amounts
+    from box 17 on are used.
+    """
+    head = text.splitlines()[:25]
+    amounts: list[float] = []
+    started = False
+    for line in head:
+        if not started and _BOX17.search(line):
+            started = True
+        if not started:
+            continue
+        for m in re.finditer(r"\b([A-Z]{3})\s+(" + _NUM + r")", line):
+            v = _num(m.group(2))
+            if m.group(1) == currency and v:
+                amounts.append(float(v))
+    if not amounts:
+        return []
+    box17, rest = amounts[0], amounts[1:]
+    middle, total = (rest[:-1], rest[-1]) if rest else ([], None)
+    plus = []
+    run = box17
+    for v in middle:
+        run += v
+        plus.append(round(run, 2))
+    if incoterm in _E_F_TERMS:
+        return [box17]
+    if incoterm in _C_TERMS:
+        return plus or ([total] if total is not None else [box17])
+    out = [box17] + plus + ([total] if total is not None else [])
+    return list(dict.fromkeys(out))
+
+
 def parse_customs_text(text: str, source_file: str = "") -> CustomsDeclaration:
     dec = CustomsDeclaration(source_file=source_file)
     lines = (text or "").splitlines()
+    paged: list[str] = []
+    for i, page in enumerate((text or "").split("\f")):
+        if i:
+            paged.append(PAGE_BREAK)
+        paged.extend(page.splitlines())
     _parse_header(dec, lines)
-    _parse_lines(dec, lines)
+    _parse_lines(dec, paged)
     _check(dec, text or "")
     return dec
 

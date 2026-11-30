@@ -1512,6 +1512,8 @@ def run_gui() -> None:
                 lines.append(f"SKIP {Path(c).name}: {CUSTOMS_SKIP_MESSAGE}")
             for note in result.get("notes") or []:
                 lines.append(f"NOTE {note}")
+            for e in result.get("display_errors") or []:
+                lines.append(f"DISPLAY ERROR {e}")
             counts = count_mapping_statuses(map_labels)
             footer_parts = [f"{k}={v}" for k, v in counts.items() if v]
             footer = "Batch mapping: " + (", ".join(footer_parts) if footer_parts else "none")

@@ -160,10 +160,17 @@ def test_sum_matches_box_17_so_nothing_flagged():
     assert not any("對不上" in u for u in d2.uncertain)
 
 
-def test_cif_total_is_running_sum_of_header_amounts():
-    text = DECL.replace("1,250.00", "1,065.00")  # FOB 1065 + freight 10 = 1075
+def test_cif_total_is_box17_plus_freight():
+    # CIF lines: Σ = box 17 (1065) + freight (10) = 1075
+    text = DECL.replace("1,250.00", "1,065.00").replace("USD FOB", "USD CIF")
     d = parse_customs_text(text, "x.pdf")
     assert not any("對不上" in u for u in d.uncertain)
+
+
+def test_fob_lines_must_match_box17_not_a_running_sum():
+    text = DECL.replace("1,250.00", "1,065.00")  # FOB: 1065 + 10 must NOT pass
+    d = parse_customs_text(text, "x.pdf")
+    assert any("對不上" in u for u in d.uncertain)
 
 
 def test_house_bl_preferred_and_flagged():
@@ -345,3 +352,195 @@ def test_round2_flags_first_line_pn_spec_pn_and_code_only_des():
     d3 = parse_customs_text(code, "x.pdf")
     assert d3.lines[0].description == "9ZZ12345A"
     assert any(u.startswith("ITEM 1: Des 只有一個料號／圖號") for u in d3.uncertain)
+
+
+# --- round 3 (Codex review) -------------------------------------------------
+
+BROKER_FEE_INVOICE = """\
+                     測試報關行股份有限公司   統一發票
+     中華民國 115/11/20                       統一編號 12345678
+     進口報單號碼 AA/  /15/999/00001   報單類別 G1外貨進口
+     代墊 營業稅  稅則 8501.10.00.00-1  進口稅  推廣貿易服務費
+     報關費                                       3,000
+     報單號碼(1) 見附件
+"""
+
+
+def test_broker_fee_invoice_mentioning_customs_is_not_blocked():
+    sig = customs_signals(BROKER_FEE_INVOICE)
+    assert sig["title"] and sig["ccc_code"] and sig["roc_date"] and sig["tax"]
+    assert len(sig["numbered_boxes"]) < 2  # no 報單 form structure
+    assert not looks_like_customs_declaration(BROKER_FEE_INVOICE)
+
+
+def test_form_boxes_are_required_for_a_declaration():
+    two_boxes = BROKER_FEE_INVOICE + "主提單號碼(8) X1  分提單號碼(9) Y2\n"
+    assert looks_like_customs_declaration(two_boxes)
+    assert looks_like_customs_declaration(DECL)
+
+
+def _lines(d):
+    return [(l.item, l.qty, l.unit_price, l.amount) for l in d.lines]
+
+
+def test_missing_unit_price_never_reads_the_hs_check_digit():
+    t = DECL.replace("8421.39.90.00-1               10.5          50 PCE",
+                     "8421.39.90.00-1                             50 PCE")
+    d = parse_customs_text(t, "x.pdf")
+    ln = d.lines[0]
+    assert (ln.qty, ln.unit_price, ln.amount) == (50, None, None)
+    assert ln.hs_code == "84213990001"
+    assert any(u.startswith("ITEM 1: 單價（Unt）讀不到") for u in d.uncertain)
+
+
+_PAGE2_HEAD = (
+    "                                    ZZ/   /15/999/00001                                          2         2\n"
+    "\n"
+    "                                     TESTMBL0001\n"
+)
+
+
+def test_continuation_page_without_reprinted_header_keeps_its_items():
+    assert _PAGE2_HEAD in DECL
+    t = DECL.replace(_PAGE2_HEAD, "\f" + "                                                 2\n")
+    d = parse_customs_text(t, "x.pdf")
+    assert [l.item for l in d.lines] == [1, 2, 3]
+    assert d.lines[2].part_no == "EF9012Z"
+
+
+def test_item_hidden_in_footer_is_flagged():
+    # no page break, no reprinted header: item 3 stays in the footer zone
+    t = DECL.replace(_PAGE2_HEAD, "")
+    d = parse_customs_text(t, "x.pdf")
+    assert [l.item for l in d.lines] == [1, 2]
+    assert any(u.startswith("ITEM 3 在頁尾／頁首區被略過") for u in d.uncertain)
+
+
+def test_package_line_without_weight_still_ends_the_items():
+    t = DECL.replace(
+        "                      7    CTN                                                                                 21.50KGM",
+        "                      7    CTN",
+    )
+    d = parse_customs_text(t, "x.pdf")
+    assert d.packages == 7 and d.gross_weight_kg is None
+    assert "TEST MARKS" not in (d.lines[1].description or "")
+    assert "營業稅" not in (d.lines[1].description or "")
+    assert any("件數那一行沒有毛重" in u for u in d.uncertain)
+
+
+def test_footer_words_in_des_are_flagged():
+    from invoice_extractor.customs.extract import CustomsDeclaration, CustomsLine, _finish_line
+
+    dec = CustomsDeclaration(source_file="x")
+    _finish_line({"line": CustomsLine(item=1, incoterm="FOB"),
+                  "own": ["ABC12345", "GEAR", "營業稅 2,000"], "group": []}, dec)
+    assert any("Des 可能混入頁尾文字" in u for u in dec.uncertain)
+
+
+def test_item_line_without_incoterm_is_kept_and_flagged():
+    t = DECL.replace("USD FOB       2.0 KGM", "USD           2.0 KGM")
+    d = parse_customs_text(t, "x.pdf")
+    assert [l.item for l in d.lines] == [1, 2, 3]
+    assert d.lines[1].incoterm is None and d.incoterm == "FOB"
+    assert any(u.startswith("ITEM 2: 這一行沒有 incoterm") for u in d.uncertain)
+    from invoice_extractor.customs.export import line_rows
+    assert {r[-1] for r in line_rows(d)} == {"FOB"}
+
+
+def test_mixed_incoterms_are_flagged():
+    t = DECL.replace("USD FOB       2.0 KGM", "USD CIF       2.0 KGM")
+    d = parse_customs_text(t, "x.pdf")
+    assert d.incoterm is None
+    assert any(u.startswith("incoterm 不只一種") and "CIF" in u and "FOB" in u for u in d.uncertain)
+
+
+def test_sum_candidates_by_incoterm():
+    from invoice_extractor.customs.extract import sum_candidates
+
+    assert sum_candidates(DECL, "USD", "FOB") == [1250]
+    assert sum_candidates(DECL, "USD", "CIF") == [1260]
+    assert 2520 not in sum_candidates(DECL, "USD", None)
+    assert sum_candidates(DECL, "EUR", "FOB") == []
+
+
+def test_multi_currency_says_sum_was_not_checked():
+    t = DECL.replace("USD FOB       2.0 KGM", "EUR FOB       2.0 KGM")
+    d = parse_customs_text(t, "x.pdf")
+    assert any(u.startswith("幣別不只一種，沒有做 Σ 金額校驗") for u in d.uncertain)
+
+
+def test_empty_master_bl_does_not_take_the_neighbouring_amount():
+    t = DECL.replace("主提單號碼(8) TESTMBL0001", "主提單號碼(8)            ")
+    d = parse_customs_text(t, "x.pdf")
+    assert d.master_bl_no is None and d.bl_no != "30.00"
+    assert any(u == "提單號碼 讀不到" for u in d.uncertain)
+
+
+def test_zero_item_declaration_is_fail_and_writes_nothing(tmp_path: Path, monkeypatch):
+    from invoice_extractor.customs import batch as cb
+    from invoice_extractor.customs import extract as cx
+
+    p = tmp_path / "d.pdf"
+    p.write_bytes(b"%PDF")
+    out = tmp_path / "CustomsExtract_Result.xlsx"
+    out.write_bytes(b"old")
+    monkeypatch.setattr(detect, "is_customs_declaration_file", lambda q: True)
+    monkeypatch.setattr(cx, "extract_customs", lambda q: cx.CustomsDeclaration(source_file=str(q)))
+    res = cb.run_customs_batch([p], out)
+    assert res.declarations == [] and res.failures == [(p, cb.NO_LINES_MESSAGE)]
+    assert res.written is None and out.read_bytes() == b"old"
+
+
+def test_customs_print_error_fails_only_that_file(tmp_path: Path, monkeypatch):
+    from invoice_extractor.customs import batch as cb
+    from invoice_extractor.customs import extract as cx
+
+    a, b = tmp_path / "a.pdf", tmp_path / "b.pdf"
+    for q in (a, b):
+        q.write_bytes(b"%PDF")
+    monkeypatch.setattr(detect, "is_customs_declaration_file", lambda q: True)
+    monkeypatch.setattr(cx, "extract_customs", lambda q: parse_customs_text(DECL, str(q)))
+    seen = []
+
+    def on_file(kind, path, detail):
+        seen.append((kind, path.name))
+        if kind == "ok" and path == a:
+            raise UnicodeEncodeError("cp950", "x", 0, 1, "illegal multibyte sequence")
+
+    res = cb.run_customs_batch([a, b], tmp_path / "c.xlsx", on_file=on_file)
+    assert [Path(d.source_file).name for d in res.declarations] == ["b.pdf"]
+    assert [f[0] for f in res.failures] == [a] and res.display_errors
+    assert seen == [("ok", "a.pdf"), ("fail", "a.pdf"), ("ok", "b.pdf")]
+    assert res.written is not None
+
+
+def test_uncertain_cell_is_one_grouped_line():
+    from invoice_extractor.customs.export import group_uncertain
+
+    flags = [
+        "ITEM 1: PN 取自沒有標籤的第一行 = A1",
+        "ITEM 2: PN 取自沒有標籤的第一行 = A2",
+        "ITEM 3: PN 取自「P#」= X Y",
+        "ITEM 5: PN 取自沒有標籤的第一行 = A5",
+        "ITEM 5: HS code 讀不到",
+        "Σ(Qty×Unt)=1.00 USD 對不上表頭金額 [2]",
+    ]
+    out = group_uncertain(flags)
+    assert "\n" not in out
+    assert out == (
+        "PN 取自沒有標籤的第一行：item 1-2,5；PN 取自「P#」：item 3；"
+        "HS code 讀不到：item 5；Σ(Qty×Unt)=1.00 USD 對不上表頭金額 [2]"
+    )
+
+
+def test_xlsx_keeps_formula_like_text_as_text(tmp_path: Path):
+    from openpyxl import load_workbook
+    from invoice_extractor.customs.export import write_customs_xlsx
+
+    d = parse_customs_text(DECL.replace("P/N: AB1234X (ZZ999)", "P/N: =1+1          "), "x.pdf")
+    assert d.lines[0].part_no == "=1+1"
+    out = write_customs_xlsx([d], tmp_path / "c.xlsx")
+    ws = load_workbook(out)["Lines"]
+    pn_col = [c.value for c in ws[1]].index("PN") + 1
+    cell = ws.cell(row=2, column=pn_col)
+    assert cell.value == "=1+1" and cell.data_type == "s"

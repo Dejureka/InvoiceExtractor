@@ -268,6 +268,7 @@ def cmd_extract(args: argparse.Namespace) -> int:
             )
         return 1
 
+    _print_display_errors(batch.display_errors)
     for msg in batch.notes:
         print(f"NOTE {msg}", file=sys.stderr)
 
@@ -427,6 +428,20 @@ def cmd_ocr_pdf(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_display_errors(errors) -> None:
+    """Report per-unit output errors; never raise (the console may be the cause)."""
+    for e in errors or []:
+        msg = f"DISPLAY ERROR {e}"
+        try:
+            print(msg, file=sys.stderr)
+        except Exception:
+            enc = getattr(sys.stderr, "encoding", None) or "ascii"
+            try:
+                print(msg.encode(enc, "replace").decode(enc), file=sys.stderr)
+            except Exception:
+                pass
+
+
 def cmd_extract_customs(args: argparse.Namespace) -> int:
     """Extract Taiwan 報單 PDFs -> CustomsExtract_Result.xlsx (or JSON)."""
     from invoice_extractor.customs.batch import run_customs_batch
@@ -449,6 +464,7 @@ def cmd_extract_customs(args: argparse.Namespace) -> int:
             )
 
     res = run_customs_batch(pdfs, Path(args.out) if args.out else None, on_file=on_file)
+    _print_display_errors(res.display_errors)
     if res.written is None:
         print("No customs declarations extracted; no workbook written.", file=sys.stderr)
         return 1

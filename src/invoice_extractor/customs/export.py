@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Iterable
 
@@ -20,6 +21,49 @@ SUMMARY_COLUMNS = (
 LINES_COLUMNS = [("source", "來源檔"), ("declaration_no", "報單號碼")] + list(LINE_FIELDS)
 
 
+_ITEM_FLAG = re.compile(r"^ITEM (?P<n>[0-9]+):\s*(?P<kind>.+?)(?:\s*=\s*.*)?$")
+
+
+def _ranges(nums: list[int]) -> str:
+    """[1,2,3,5,7,8] -> '1-3,5,7-8'."""
+    out: list[str] = []
+    ns = sorted(set(nums))
+    i = 0
+    while i < len(ns):
+        j = i
+        while j + 1 < len(ns) and ns[j + 1] == ns[j] + 1:
+            j += 1
+        out.append(str(ns[i]) if i == j else f"{ns[i]}-{ns[j]}")
+        i = j + 1
+    return ",".join(out)
+
+
+def group_uncertain(flags: Iterable[str]) -> str:
+    """One line for the 需確認 cell: item flags grouped by kind.
+
+    ``["ITEM 1: PN 取自沒有標籤的第一行 = A", "ITEM 3: PN 取自沒有標籤的第一行 = B",
+    "Σ ... 對不上"]`` -> ``"PN 取自沒有標籤的第一行：item 1,3；Σ ... 對不上"``.
+    Per-item values stay in uncertain_fields.md / the GUI log.
+    """
+    groups: dict[str, list[int]] = {}
+    order: list[tuple[str, str]] = []  # ("item", kind) | ("doc", text)
+    for f in flags:
+        m = _ITEM_FLAG.match(f)
+        if m:
+            kind = m.group("kind").strip()
+            if kind not in groups:
+                groups[kind] = []
+                order.append(("item", kind))
+            groups[kind].append(int(m.group("n")))
+        elif ("doc", f) not in order:
+            order.append(("doc", f))
+    parts = [
+        f"{key}：item {_ranges(groups[key])}" if typ == "item" else key
+        for typ, key in order
+    ]
+    return "；".join(parts)
+
+
 def summary_row(dec: CustomsDeclaration) -> list:
     vals = {
         "source": Path(dec.source_file).name,
@@ -32,7 +76,7 @@ def summary_row(dec: CustomsDeclaration) -> list:
         "line_count": len(dec.lines),
         "incoterm": dec.incoterm,
         "currency": dec.currency,
-        "uncertain": "\n".join(dec.uncertain) or None,
+        "uncertain": group_uncertain(dec.uncertain) or None,
     }
     return [vals.get(k) for k, _ in SUMMARY_COLUMNS]
 
@@ -76,6 +120,11 @@ def write_customs_xlsx(decs: Iterable[CustomsDeclaration], path: Path) -> Path:
         for r in line_rows(dec):
             wl.append(r)
     for sheet in (ws, wl):
+        for row in sheet.iter_rows(min_row=2):
+            for c in row:
+                # keep text that starts with '=' as text, not a formula
+                if isinstance(c.value, str) and c.value.startswith("="):
+                    c.data_type = "s"
         for c in sheet[1]:
             c.font = Font(bold=True)
         sheet.freeze_panes = "A2"
@@ -86,7 +135,7 @@ def write_customs_xlsx(decs: Iterable[CustomsDeclaration], path: Path) -> Path:
     unc_col = [k for k, _ in SUMMARY_COLUMNS].index("uncertain") + 1
     for row in ws.iter_rows(min_row=2, min_col=unc_col, max_col=unc_col):
         for c in row:
-            c.alignment = Alignment(wrap_text=True, vertical="top")
+            c.alignment = Alignment(wrap_text=False, vertical="top")
     widths = {"來源檔": 18, "報單號碼": 20, "提單號碼": 18, "Shipper": 36, "CNEE": 36,
               "Des": 50, "PN": 22, "需確認": 60, "HS code": 14}
     for sheet in (ws, wl):

@@ -60,6 +60,7 @@ class BatchResult:
             "summaries": self.summaries,
             "notes": list(self.notes),
             "customs_blocked": [str(p) for p in self.customs_blocked],
+            "display_errors": list(self.display_errors),
         }
         if not self.successes:
             d["ok"] = False
@@ -230,13 +231,13 @@ def extract_rows(
             )
             emit(RowOutcome(SKIP_EMPTY, row, label=label))
             continue
-        hard = data.pop("_hard")
-        pair_status = data.pop("_pair_status", None) or row.status
-        data.pop("_pair_id", None)
         # Everything after a successful extract (summary, the front end's OK
         # line, --record-run) is per unit: if it raises, only this unit is
         # recorded as FAIL and the batch goes on (old CLI behaviour).
         try:
+            hard = data.pop("_hard")
+            pair_status = data.pop("_pair_status", None) or row.status
+            data.pop("_pair_id", None)
             header = data.get("header") or {}
             meta = data.get("meta") or {}
             summary = (

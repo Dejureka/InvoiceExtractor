@@ -201,3 +201,18 @@ def test_strip_customs_does_not_mutate_callers_rows(tmp_path):
     kept, removed = pipeline.strip_customs_declarations([row], lambda p: p.name == "decl.pdf")
     assert row.bl_path == decl  # GUI list unchanged
     assert kept[0] is not row and kept[0].bl_path is None and removed == [decl]
+
+
+def test_missing_hard_fails_only_that_unit(tmp_path):
+    a, b = _touch(tmp_path, "a.pdf"), _touch(tmp_path, "b.pdf")
+    rows = [PairRow("P1", inv_path=a, status=STATUS_INV_ONLY), PairRow("P2", inv_path=b, status=STATUS_INV_ONLY)]
+
+    def extract(row, format_id=None):
+        d = _data(row, format_id=format_id)
+        if row.pair_id == "P1":
+            d.pop("_hard")
+        return d
+
+    res = pipeline.extract_rows(rows, extract_row=extract)
+    assert len(res.failures) == 1 and len(res.successes) == 1
+    assert res.as_dict()["display_errors"] == []

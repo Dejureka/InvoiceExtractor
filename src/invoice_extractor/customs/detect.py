@@ -94,8 +94,10 @@ _ROC_DATE = re.compile(r"(?<![0-9/])1[0-9]{2}/[01][0-9]/[0-3][0-9](?![0-9/])")
 # F. Duty / tax lines.
 TAX_MARKERS: tuple[str, ...] = ("營業稅", "推廣貿易服務費", "進口稅", "貨物稅")
 
-# A file is a 報單 when it shows >= MIN_STRONG strong signals (A/B/C) and
-# >= MIN_SIGNALS signals in total.
+# A file is a 報單 when it shows the form structure (B: >= MIN_NUMBERED_BOXES
+# known numbered box labels) -- REQUIRED, since words like 「進口報單」, a CCC
+# code or an ROC date also appear on broker fee invoices and domestic
+# invoices -- plus >= MIN_STRONG strong signals and >= MIN_SIGNALS in total.
 MIN_STRONG = 2
 MIN_SIGNALS = 3
 
@@ -156,7 +158,10 @@ def customs_markers(text: str) -> tuple[list[str], list[str]]:
 
 def looks_like_customs_declaration(text: str) -> bool:
     """True when ``text`` reads like a Taiwan 報單 (see module docstring)."""
-    strong, total = _signal_hits(customs_signals(text))
+    sig = customs_signals(text)
+    if len(sig["numbered_boxes"]) < MIN_NUMBERED_BOXES:
+        return False
+    strong, total = _signal_hits(sig)
     return strong >= MIN_STRONG and total >= MIN_SIGNALS
 
 

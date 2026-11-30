@@ -13,6 +13,7 @@ from typing import Callable, Optional
 from invoice_extractor.customs.extract import CustomsDeclaration
 
 NOT_CUSTOMS_MESSAGE = "不是報單（認不出報單格式）"
+NO_LINES_MESSAGE = "一個品項都沒讀到（不寫進結果；請核對報單）"
 NO_TEXT_LAYER_MESSAGE = "沒有文字層（可能是掃描檔），無法判斷是不是報單；報單請用電子 PDF"
 
 
@@ -23,6 +24,8 @@ class CustomsBatch:
     # subset of not_customs: PDFs without any text layer (e.g. scans)
     no_text_layer: list[Path] = field(default_factory=list)
     failures: list[tuple[Path, str]] = field(default_factory=list)
+    # on_file errors (e.g. console encoding); that file is FAIL, the batch goes on
+    display_errors: list[str] = field(default_factory=list)
     written: Optional[Path] = None
 
 
@@ -46,9 +49,19 @@ def run_customs_batch(
 
     res = CustomsBatch()
 
-    def emit(kind: str, path: Path, detail: object) -> None:
-        if on_file is not None:
+    def emit(kind: str, path: Path, detail: object) -> Optional[Exception]:
+        if on_file is None:
+            return None
+        try:
             on_file(kind, path, detail)
+        except Exception as exc:  # never let printing abort the batch
+            res.display_errors.append(f"{path.name}: {exc}")
+            return exc
+        return None
+
+    def fail(path: Path, err: str) -> None:
+        res.failures.append((path, err))
+        emit("fail", path, err)
 
     for p in paths:
         p = Path(p)
@@ -63,11 +76,16 @@ def run_customs_batch(
         try:
             dec = cx.extract_customs(p)
         except Exception as exc:
-            res.failures.append((p, str(exc)))
-            emit("fail", p, str(exc))
+            fail(p, str(exc))
+            continue
+        if not dec.lines:
+            fail(p, NO_LINES_MESSAGE)
+            continue
+        err = emit("ok", p, dec)
+        if err is not None:
+            fail(p, f"輸出訊息失敗：{err}")
             continue
         res.declarations.append(dec)
-        emit("ok", p, dec)
     if not res.declarations:
         return res
     dest = Path(out) if out is not None else default_customs_result_path()
