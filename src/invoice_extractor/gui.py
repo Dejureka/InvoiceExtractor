@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from invoice_extractor import gui_window
 from invoice_extractor.pairing import (
     STATUS_BL_ONLY,
     STATUS_INV_ONLY,
@@ -452,6 +453,23 @@ def run_gui() -> None:
         DND_FILES = None  # type: ignore
         TkinterDnD = None  # type: ignore
 
+    window_path = gui_window.settings_dir() / "window.json"
+
+    class Window(TkinterDnD.Tk if has_dnd else tk.Tk):
+        def destroy(self) -> None:
+            try:
+                # Only a normal window has a trustworthy size and position
+                # (minimized on Windows reports -32000 and a tiny size).
+                if self.wm_state() != "normal":
+                    raise RuntimeError("skip save: window not in normal state")
+                gui_window.save_geometry(
+                    window_path, self.winfo_x(), self.winfo_y(),
+                    self.winfo_width(), self.winfo_height(),
+                )
+            except Exception:
+                pass
+            super().destroy()
+
     class App:
         def __init__(self) -> None:
             self._busy = False
@@ -461,16 +479,6 @@ def run_gui() -> None:
             self._last_drop_data = None
             self._last_drop_t = 0.0
             self._build()
-
-        def _make_root(self):
-            if has_dnd:
-                root = TkinterDnD.Tk()
-            else:
-                root = tk.Tk()
-            root.title("InvoiceExtractor — Published by Peter Yang")
-            root.geometry("860x800")
-            root.minsize(560, 520)
-            return root
 
         def _apply_theme(self, tk, ttk) -> None:
             """Clam ttk + tk.Button accent so Extract is visible on Windows."""
@@ -549,10 +557,38 @@ def run_gui() -> None:
             style.configure("Hint.TLabel", background=bg, foreground="#5c6770", font=font_ui)
 
         def _build(self) -> None:
-            self.root = self._make_root()
+            self.root = Window()
+            self.root.title("InvoiceExtractor — Published by Peter Yang")
+            self.root.protocol("WM_DELETE_WINDOW", self.root.destroy)
+            sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+            self.root.minsize(*gui_window.minimum_size(sw, sh))
+            geometry = gui_window.load_geometry(window_path, sw, sh)
+            if geometry is None:
+                geometry = gui_window.default_geometry(sw, sh)
+            self.root.geometry(gui_window.geometry_string(geometry))
             self._apply_theme(tk, ttk)
             pad = {"padx": 8, "pady": 5}
             ui = self._ui
+
+            self.author_var = tk.StringVar(value="Published by Peter Yang")
+            author = ttk.Label(
+                self.root,
+                textvariable=self.author_var,
+                anchor="e",
+                style="Author.TLabel",
+            )
+            author.pack(fill="x", side="bottom", padx=8, pady=(0, 2))
+
+            self.status_var = tk.StringVar(
+                value="Ready — pairing: INV+PKL / 僅 INV / 僅 PKL / 僅 提單 / 未配對；mapping: audit ok / 已知未審 / 全新／需規則 / hard fail"
+            )
+            status = ttk.Label(
+                self.root,
+                textvariable=self.status_var,
+                style="Status.TLabel",
+                anchor="w",
+            )
+            status.pack(fill="x", side="bottom", padx=4, pady=2)
 
             frm_pdf = ttk.LabelFrame(self.root, text="Files (PDF / Excel; multi-select / folders OK)")
             frm_pdf.pack(fill="x", **pad)
@@ -606,7 +642,7 @@ def run_gui() -> None:
                 highlightthickness=0,
                 selectbackground="#cfe0f0",
             )
-            self.listbox.pack(fill="x", expand=True, padx=4, pady=4)
+            self.listbox.pack(fill="x", expand=False, padx=4, pady=4)
 
             frm_pair = ttk.LabelFrame(
                 self.root,
@@ -704,7 +740,7 @@ def run_gui() -> None:
             frm_sum.pack(fill="both", expand=True, **pad)
             self.summary = scrolledtext.ScrolledText(
                 frm_sum,
-                height=10,
+                height=2,
                 wrap="word",
                 bg=ui["surface"],
                 fg="#1f2a33",
@@ -714,31 +750,6 @@ def run_gui() -> None:
                 highlightthickness=0,
             )
             self.summary.pack(fill="both", expand=True, padx=4, pady=4)
-
-            self.author_var = tk.StringVar(value="Published by Peter Yang")
-            author = ttk.Label(
-                self.root,
-                textvariable=self.author_var,
-                anchor="e",
-                style="Author.TLabel",
-            )
-            author.pack(fill="x", side="bottom", padx=8, pady=(0, 2))
-
-            self.status_var = tk.StringVar(
-                value="Ready — pairing: INV+PKL / 僅 INV / 僅 PKL / 僅 提單 / 未配對；mapping: audit ok / 已知未審 / 全新／需規則 / hard fail"
-            )
-            status = ttk.Label(
-                self.root,
-                textvariable=self.status_var,
-                style="Status.TLabel",
-                anchor="w",
-            )
-            status.pack(fill="x", side="bottom", padx=4, pady=2)
-
-            self.root.update_idletasks()
-            need_h = self.root.winfo_reqheight()
-            need_w = max(self.root.winfo_reqwidth(), 860)
-            self.root.geometry(f"{need_w}x{max(need_h, 800)}")
 
             self._register_drop_targets()
             self._log(
