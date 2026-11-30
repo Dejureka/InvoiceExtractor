@@ -44,6 +44,8 @@ def workbook_to_text(path: str | Path) -> tuple[str, str]:
     Sheets become blocks headed by ``=== Sheet: <name> ===``; each row is
     non-empty cells joined by a tab. Empty rows are kept as blank lines so
     block structure stays visible for future Excel FormatSOP rules.
+
+    Hidden and veryHidden sheets are omitted, as if they are not in the file.
     """
     p = Path(path)
     suffix = p.suffix.lower()
@@ -52,6 +54,43 @@ def workbook_to_text(path: str | Path) -> tuple[str, str]:
     if suffix not in OPENPYXL_SUFFIXES:
         raise ExcelUnsupportedError(f"Not an Excel workbook: {p}")
     return _workbook_to_text_openpyxl(p)
+
+
+# openpyxl: "visible" / "hidden" / "veryHidden". xlrd visibility: 0 / 1 / 2.
+_HIDDEN_SHEET_STATES = frozenset({"hidden", "veryhidden"})
+
+
+NOTE_ALL_SHEETS_HIDDEN = "所有工作表皆隱藏"
+
+
+def backend_reports_all_sheets_hidden(backend: str | None) -> bool:
+    """True when ``workbook_to_text`` found sheets but none were visible."""
+    return "+all_hidden" in str(backend or "")
+
+
+def _openpyxl_sheet_is_visible(sheet) -> bool:
+    """True if the sheet should be read.
+
+    openpyxl ``sheet_state`` is ``visible``, ``hidden``, or ``veryHidden``.
+    Unknown or missing values are treated as visible.
+    """
+    state = getattr(sheet, "sheet_state", None)
+    if state is None:
+        return True
+    return str(state).strip().lower() not in _HIDDEN_SHEET_STATES
+
+
+def _xlrd_sheet_is_visible(sheet) -> bool:
+    """True if the sheet should be read.
+
+    xlrd ``visibility`` is 0 (visible), 1 (hidden), or 2 (very hidden).
+    Unknown or unparsable values are treated as visible.
+    """
+    visibility = getattr(sheet, "visibility", 0)
+    try:
+        return int(visibility) == 0
+    except (TypeError, ValueError):
+        return True
 
 
 def _cells_to_blocks(sheet_rows: list[tuple[str, list[list[object]]]]) -> str:
@@ -87,7 +126,11 @@ def _workbook_to_text_openpyxl(p: Path) -> tuple[str, str]:
 
     sheet_rows: list[tuple[str, list[list[object]]]] = []
     try:
-        for sheet in wb.worksheets:
+        sheets = list(wb.worksheets)
+        visible = [sheet for sheet in sheets if _openpyxl_sheet_is_visible(sheet)]
+        if sheets and not visible:
+            return "", "excel/openpyxl+all_hidden"
+        for sheet in visible:
             rows = [list(row) for row in sheet.iter_rows(values_only=True)]
             sheet_rows.append((sheet.title, rows))
     finally:
@@ -111,7 +154,11 @@ def _workbook_to_text_xlrd(p: Path) -> tuple[str, str]:
         raise ExcelUnsupportedError(f"Cannot open Excel file {p.name}: {exc}") from exc
 
     sheet_rows: list[tuple[str, list[list[object]]]] = []
-    for sheet in book.sheets():
+    sheets = list(book.sheets())
+    visible = [sheet for sheet in sheets if _xlrd_sheet_is_visible(sheet)]
+    if sheets and not visible:
+        return "", "excel/xlrd+all_hidden"
+    for sheet in visible:
         rows: list[list[object]] = []
         for r in range(sheet.nrows):
             row_vals: list[object] = []

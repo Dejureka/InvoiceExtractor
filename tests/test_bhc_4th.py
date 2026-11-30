@@ -292,7 +292,7 @@ def test_empty_excel_template_skipped(tmp_path):
     assert not excel_looks_empty(full)
     rows = auto_pair([empty, full])
     sk = [r for r in rows if r.skipped]
-    assert len(sk) == 1 and sk[0].inv_path == empty and "empty Excel template" in sk[0].notes
+    assert len(sk) == 1 and sk[0].inv_path == empty and "empty Excel template (no visible sheet had values)" in sk[0].notes
 
 
 def test_pkl_overlay_uses_format_parser():
