@@ -458,6 +458,10 @@ def run_gui() -> None:
     class Window(TkinterDnD.Tk if has_dnd else tk.Tk):
         def destroy(self) -> None:
             try:
+                # Only a normal window has a trustworthy size and position
+                # (minimized on Windows reports -32000 and a tiny size).
+                if self.wm_state() != "normal":
+                    raise RuntimeError("skip save: window not in normal state")
                 gui_window.save_geometry(
                     window_path, self.winfo_x(), self.winfo_y(),
                     self.winfo_width(), self.winfo_height(),
