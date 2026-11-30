@@ -256,8 +256,16 @@ def cmd_extract(args: argparse.Namespace) -> int:
             )
             print(f"FAIL {label}: {e}", file=sys.stderr)
 
-    if not successes and failures:
-        print(f"All {len(failures)} file(s) failed; no workbook written.", file=sys.stderr)
+    if not successes:
+        # Same guard as the GUI: never overwrite an existing Result with an empty one.
+        if failures:
+            print(f"All {len(failures)} file(s) failed; no workbook written.", file=sys.stderr)
+        else:
+            print(
+                f"Nothing to write: all {len(pairs)} unit(s) were skipped "
+                "(PKL-only, skipped, or empty); no workbook written.",
+                file=sys.stderr,
+            )
         return 1
 
     # Shipment-level: an RB shared by several invoices of one folder/BL counts once

@@ -200,6 +200,35 @@ def _drop_debug_log(raw, parts, errors: list[str] | None = None) -> Path | None:
         return None
 
 
+def _skip_identity(row: PairRow) -> tuple[str, str] | None:
+    """The document that identifies a pair unit: its invoice, else its PKL, else its BL.
+
+    A missing document is never an identity, so rows without a PKL (or without an
+    invoice) do not all look alike. A PKL shared by several invoices identifies
+    none of them, because each of those rows has its own invoice.
+    """
+    for kind, path in (("inv", row.inv_path), ("pkl", row.pkl_path), ("bl", row.bl_path)):
+        if path:
+            return kind, str(path)
+    return None
+
+
+def _apply_skip_override(rows: list[PairRow], old: PairRow) -> None:
+    """Re-apply a user "skip" from ``old`` onto freshly auto-paired ``rows``.
+
+    Only the row with the same identifying document is skipped (see
+    ``_skip_identity``); a skipped invoice stays skipped if re-pairing moves it
+    into a different unit.
+    """
+    ident = _skip_identity(old)
+    if ident is None:
+        return
+    for r in rows:
+        if _skip_identity(r) == ident:
+            r.skipped = True
+            r.manual = True
+
+
 def _expand_pdf_inputs(paths: list[str]) -> list[Path]:
     """Turn dropped/selected paths into PDF/Excel files (directories expanded)."""
     from invoice_extractor.cli import collect_pdfs
@@ -838,22 +867,20 @@ def run_gui() -> None:
 
         def _manual_pair_map(self) -> dict:
             return {
-                (str(r.inv_path) if r.inv_path else "", str(r.pkl_path) if r.pkl_path else ""): r
+                (
+                    str(r.inv_path) if r.inv_path else "",
+                    str(r.pkl_path) if r.pkl_path else "",
+                    str(r.bl_path) if r.bl_path else "",
+                ): r
                 for r in self._pairs
                 if r.manual or r.skipped
             }
 
         def _apply_manual_overrides(self, rows: list[PairRow], manual: dict) -> list[PairRow]:
             selected = {str(p.resolve()) if p.exists() else str(p) for p in self._pdfs}
-            for key, old in manual.items():
-                inv_s, pkl_s = key
+            for old in manual.values():
                 if old.skipped:
-                    for r in rows:
-                        if (str(r.inv_path or "") == inv_s) or (
-                            str(r.pkl_path or "") == pkl_s
-                        ):
-                            r.skipped = True
-                            r.manual = True
+                    _apply_skip_override(rows, old)
                 elif old.manual and old.inv_path and old.pkl_path:
                     inv_ok = str(old.inv_path.resolve()) if old.inv_path.exists() else str(old.inv_path)
                     pkl_ok = str(old.pkl_path.resolve()) if old.pkl_path.exists() else str(old.pkl_path)
