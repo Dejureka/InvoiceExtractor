@@ -72,6 +72,7 @@ def summary_row(dec: CustomsDeclaration) -> list:
         "shipper": dec.shipper,
         "consignee": dec.consignee,
         "packages": dec.packages,
+        "package_unit": dec.package_unit,
         "gross_weight_kg": dec.gross_weight_kg,
         "line_count": len(dec.lines),
         "incoterm": dec.incoterm,
@@ -91,6 +92,7 @@ def line_rows(dec: CustomsDeclaration) -> list[list]:
             "part_no": ln.part_no,
             "description": ln.description,
             "qty": ln.qty,
+            "qty_unit": ln.qty_unit,
             "unit_price": ln.unit_price,
             "amount": ln.amount,
             "currency": ln.currency,
@@ -137,7 +139,8 @@ def write_customs_xlsx(decs: Iterable[CustomsDeclaration], path: Path) -> Path:
         for c in row:
             c.alignment = Alignment(wrap_text=False, vertical="top")
     widths = {"來源檔": 18, "報單號碼": 20, "提單號碼": 18, "Shipper": 36, "CNEE": 36,
-              "Des": 50, "PN": 22, "需確認": 60, "HS code": 14}
+              "Des": 50, "PN": 22, "需確認": 60, "HS code": 14,
+              "UOM": 8, "件數單位": 9}
     for sheet in (ws, wl):
         for c in sheet[1]:
             sheet.column_dimensions[c.column_letter].width = widths.get(c.value, 11)

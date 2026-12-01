@@ -120,7 +120,9 @@ def test_header_fields():
     d = parse_customs_text(DECL, "x.pdf")
     assert d.declaration_no == "ZZ/ /15/999/00001"
     assert d.master_bl_no == "TESTMBL0001" and d.house_bl_no is None
-    assert d.bl_no == "TESTMBL0001"
+    # 提單號碼 = 分提單 only: empty 分提單 stays empty (no master fallback)
+    assert d.bl_no is None
+    assert not any("提單號碼" in u for u in d.uncertain)
     assert d.consignee == "TEST AIRCON TAIWAN CO., LTD."
     assert d.consignee_cn == "測試冷氣股份有限公司"
     assert d.shipper == "EXAMPLE PARTS MAKER CO., LTD."
@@ -173,11 +175,14 @@ def test_fob_lines_must_match_box17_not_a_running_sum():
     assert any("對不上" in u for u in d.uncertain)
 
 
-def test_house_bl_preferred_and_flagged():
+def test_bl_is_the_house_bl():
     text = DECL.replace("分提單號碼(9)  ", "分提單號碼(9) HBL777")
     d = parse_customs_text(text, "x.pdf")
     assert d.bl_no == "HBL777" and d.master_bl_no == "TESTMBL0001"
-    assert any("分提單" in u for u in d.uncertain)
+    assert not any("提單號碼" in u for u in d.uncertain)
+    odd = parse_customs_text(DECL.replace("分提單號碼(9)  ", "分提單號碼(9) HB$01"), "x.pdf")
+    assert odd.bl_no == "HB$01"
+    assert any(u.startswith("提單號碼含特殊字元") for u in odd.uncertain)
 
 
 def test_pn_from_drawing_no_and_p_hash_are_flagged():
@@ -218,10 +223,15 @@ def test_export_writes_separate_customs_workbook(tmp_path: Path):
     head = [c.value for c in wb["Summary"][1]]
     for col in ("報單號碼", "提單號碼", "Shipper", "CNEE", "件數", "毛重", "需確認"):
         assert col in head
+    assert head[head.index("件數") + 1] == "件數單位"
+    srow = [c.value for c in wb["Summary"][2]]
+    assert srow[head.index("件數")] == 7 and srow[head.index("件數單位")] == "CTN"
     lines_head = [c.value for c in wb["Lines"][1]]
-    assert lines_head[2:] == ["ITEM", "PN", "Des", "Qty", "Unt", "Amt", "Currency", "Coo", "HS code", "incoterm"]
+    assert lines_head[2:] == [
+        "ITEM", "PN", "Des", "Qty", "UOM", "Unt", "Amt", "Currency", "Coo", "HS code", "incoterm"
+    ]
     row = [c.value for c in wb["Lines"][2]]
-    assert row[2:] == [1, "AB1234X (ZZ999)", "FILTER ELEMENT", 50, 10.5, 525, "USD", "JP", "84213990001", "FOB"]
+    assert row[2:] == [1, "AB1234X (ZZ999)", "FILTER ELEMENT", 50, "PCE", 10.5, 525, "USD", "JP", "84213990001", "FOB"]
     assert wb["Lines"].max_row == 4
 
 
@@ -341,17 +351,48 @@ def test_sum_tolerance_is_one_cent():
     assert any("對不上" in u for u in parse_customs_text(off, "x.pdf").uncertain)
 
 
-def test_round2_flags_first_line_pn_spec_pn_and_code_only_des():
+def test_first_line_pn_flag_and_spec_like_pn_kept_as_printed():
     d = parse_customs_text(DECL, "x.pdf")
     assert any(u.startswith("ITEM 2: PN 取自沒有標籤的第一行") for u in d.uncertain)
     spec = DECL.replace("P/N: AB1234X (ZZ999)", "P/N: φ8mm           ")
     d2 = parse_customs_text(spec, "x.pdf")
-    assert d2.lines[0].part_no == "φ8mm"
-    assert any("尺寸／規格" in u for u in d2.uncertain)
+    assert d2.lines[0].part_no == "φ8mm"  # kept, not blanked
+    assert not any(u.startswith("ITEM 1: PN") for u in d2.uncertain)
+
+
+def test_code_only_des_gets_the_group_heading():
     code = DECL.replace("    FILTER ELEMENT    ", "    9ZZ12345A         ")
-    d3 = parse_customs_text(code, "x.pdf")
-    assert d3.lines[0].description == "9ZZ12345A"
-    assert any(u.startswith("ITEM 1: Des 只有一個料號／圖號") for u in d3.uncertain)
+    d = parse_customs_text(code, "x.pdf")
+    # own text is only a drawing no. -> 大品名 + own line
+    assert d.lines[0].description == "WIDGET PARTS 9ZZ12345A"
+    assert not any(u.startswith("ITEM 1: Des") for u in d.uncertain)
+    # a real own name is kept as is (no forced 大品名)
+    assert parse_customs_text(DECL, "x.pdf").lines[0].description == "FILTER ELEMENT"
+
+
+def test_code_only_des_without_group_is_flagged():
+    from invoice_extractor.customs.extract import CustomsDeclaration, CustomsLine, _finish_line
+
+    dec = CustomsDeclaration(source_file="x")
+    _finish_line({"line": CustomsLine(item=1, incoterm="FOB"),
+                  "own": ["P/N: AB12345", "9ZZ12345A"], "group": []}, dec)
+    assert dec.lines[0].part_no == "AB12345" and dec.lines[0].description == "9ZZ12345A"
+    assert any(u.startswith("ITEM 1: Des 只有料號／圖號") for u in dec.uncertain)
+
+
+def test_amount_is_qty_times_unit_rounded_half_up_to_3dp():
+    from invoice_extractor.customs.extract import line_amount
+
+    assert line_amount(1920, 5.4253) == 10416.576
+    assert line_amount(49868.6, 15.6285) == 779371.415  # 779371.4151
+    assert line_amount(1, 0.0005) == 0.001  # half-up, not banker's
+    assert line_amount(3, 0.0015) == 0.005  # 0.0045 -> 0.005
+    assert line_amount(357, 1726) == 616182 and isinstance(line_amount(357, 1726), int)
+
+
+def test_uom_is_the_qty_unit():
+    d = parse_customs_text(DECL, "x.pdf")
+    assert [l.qty_unit for l in d.lines] == ["PCE", "PCE", "UNT"]
 
 
 # --- round 3 (Codex review) -------------------------------------------------
@@ -472,8 +513,7 @@ def test_multi_currency_says_sum_was_not_checked():
 def test_empty_master_bl_does_not_take_the_neighbouring_amount():
     t = DECL.replace("主提單號碼(8) TESTMBL0001", "主提單號碼(8)            ")
     d = parse_customs_text(t, "x.pdf")
-    assert d.master_bl_no is None and d.bl_no != "30.00"
-    assert any(u == "提單號碼 讀不到" for u in d.uncertain)
+    assert d.master_bl_no is None and d.bl_no is None
 
 
 def test_zero_item_declaration_is_fail_and_writes_nothing(tmp_path: Path, monkeypatch):

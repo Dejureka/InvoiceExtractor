@@ -459,7 +459,7 @@ def cmd_extract_customs(args: argparse.Namespace) -> int:
             dec = detail
             print(
                 f"OK {pdf.name}: decl={dec.declaration_no} bl={dec.bl_no} "
-                f"pkg={dec.packages} gw={dec.gross_weight_kg} lines={len(dec.lines)} "
+                f"pkg={dec.packages} {dec.package_unit or ''} gw={dec.gross_weight_kg} lines={len(dec.lines)} "
                 f"incoterm={dec.incoterm} uncertain={len(dec.uncertain)}"
             )
 

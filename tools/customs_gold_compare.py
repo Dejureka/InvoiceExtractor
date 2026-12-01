@@ -15,8 +15,9 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from invoice_extractor.customs.extract import extract_customs  # noqa: E402
 
-HEADER = ("declaration_no", "bl_no", "shipper", "consignee", "packages", "gross_weight_kg", "incoterm")
-LINE = ("part_no", "description", "qty", "unit_price", "amount", "currency",
+HEADER = ("declaration_no", "bl_no", "shipper", "consignee", "packages", "package_unit",
+          "gross_weight_kg", "incoterm")
+LINE = ("part_no", "description", "qty", "qty_unit", "unit_price", "amount", "currency",
         "country_of_origin", "hs_code", "incoterm")
 
 
@@ -36,8 +37,10 @@ def compare(gold: dict, pdf_dir: Path) -> list[str]:
             if norm(g.get(k)) != norm(d.get(k)):
                 diffs.append(f"{name} header.{k}: gold={g.get(k)!r} got={d.get(k)!r}")
         got = {ln["item"]: ln for ln in d["lines"]}
-        if len(got) != len(g["lines"]):
-            diffs.append(f"{name} line count: gold={len(g['lines'])} got={len(got)}")
+        if len(d["lines"]) != len(g["lines"]):
+            diffs.append(f"{name} line count: gold={len(g['lines'])} got={len(d['lines'])}")
+        if len(got) != len(d["lines"]):
+            diffs.append(f"{name} duplicate ITEM numbers in parser output")
         for gl in g["lines"]:
             pl = got.get(gl["item"])
             if pl is None:

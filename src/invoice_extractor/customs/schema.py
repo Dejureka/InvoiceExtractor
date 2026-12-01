@@ -17,6 +17,7 @@ HEADER_FIELDS: tuple[tuple[str, str], ...] = (
     ("shipper", "Shipper"),
     ("consignee", "CNEE"),
     ("packages", "件數"),
+    ("package_unit", "件數單位"),
     ("gross_weight_kg", "毛重"),
 )
 
@@ -26,6 +27,7 @@ LINE_FIELDS: tuple[tuple[str, str], ...] = (
     ("part_no", "PN"),
     ("description", "Des"),
     ("qty", "Qty"),
+    ("qty_unit", "UOM"),
     ("unit_price", "Unt"),
     ("amount", "Amt"),
     ("currency", "Currency"),

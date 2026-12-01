@@ -18,12 +18,15 @@ The invoice side blocks 報單: the CLI invoice extract and the GUI invoice view
 remove 報單 PDFs before pairing, and `pipeline.strip_customs_declarations` is
 the last guard before extraction.
 
-## Fields (agreed with the user, 2026-11-30)
+## Fields (agreed with the user, 2026-11-30; updated 2026-12-01)
 
-- Header: 報單號碼, 提單號碼, Shipper, CNEE, 件數, 毛重.
-- Lines: ITEM | PN | Des | Qty | Unt | Amt | Currency | Coo | HS code | incoterm.
-- Unt is the unit **price**. Amt = Qty × Unt, computed here. The form's own
-  line value is in TWD with freight and insurance spread in, so it is never used.
+- Header: 報單號碼, 提單號碼, Shipper, CNEE, 件數, 件數單位, 毛重.
+- Lines: ITEM | PN | Des | Qty | UOM | Unt | Amt | Currency | Coo | HS code | incoterm.
+- UOM is the unit printed with Qty on the unit-price line (PCE, KGM, SET, UNT…).
+- Unt is the unit **price**. Amt = Qty × Unt, computed here and rounded
+  half-up to 3 decimals. The form's own line value is in TWD with freight and
+  insurance spread in, so it is never used.
+- 報單號碼 is kept as printed (e.g. `AW/ /15/555/15852`).
 - HS code: the 11-digit Taiwan CCC code, digits only.
 - incoterm: one per 報單, repeated on every line. If the lines disagree, the
   disagreement is flagged.
@@ -31,8 +34,8 @@ the last guard before extraction.
 ## Parsing rules (generic form anchors, no case values)
 
 - 報單號碼: `XX/  /YY/CCC/NNNNN`, with whitespace collapsed.
-- 提單號碼: 分提單號碼(9) when it is filled in (flagged), else 主提單號碼(8),
-  as printed.
+- 提單號碼: 分提單號碼(9) only, as printed. An empty 分提單 leaves 提單號碼
+  empty (the 主提單 is never used; it is kept in `master_bl_no` only).
 - 件數／毛重: the left-column line `<count> <unit> … <weight>KGM`.
 - CNEE: the English name line between the Chinese company line and the
   Chinese address in the 納稅義務人 block. The Chinese name is kept in
@@ -42,14 +45,20 @@ the last guard before extraction.
 - Item: `<no> COUNTRY- CC … CUR TERM <nw> KGM <TWD> <rate> <code>`. The next
   line holds `<text> <CCC> <unit price> <qty><unit>`. The HS code may sit on
   the following line when a 貨物稅 code takes its place.
-- PN: a `P/N:` label, then `P#:`, then `DRAWING NO.`, else a code-like first
-  line. The P# and DRAWING NO fallbacks are flagged.
+- PN: a `P/N:` / `PART NO` / `PN:` label, then `P#:`, then `DRAWING NO.`, else
+  a code-like first line, else blank (flagged). The P#, DRAWING NO and
+  first-line fallbacks are flagged. Spec-like values (e.g. `φ6mm`) are kept as
+  printed.
 - Des: the item's own text, minus the PN text and `INV NO.` reference lines.
-  If that leaves nothing, the `*` group heading above the item is used.
+  If that leaves nothing, the `*` group heading (大品名) above the item is used.
+  If what is left is only code / drawing numbers, Des = 大品名 + that text
+  (e.g. `"NTN" Brand Roller Bearing 3CN42376A`). A real own name is kept as is.
 - Page breaks: the repeated 報單號碼 and 主提單 lines are skipped. The footer
   block (from the 件數 line to the next page header) is ignored.
-- Check: Σ(Qty×Unt) must equal a header money box (box 17, or the CIF running
-  total). If it doesn't, the 報單 is flagged.
+- Check: Σ of the (rounded) Amts must equal, within 0.01, the header money
+  box the incoterm implies (E/F terms: box 17; C terms: box 17 + freight /
+  insurance; D / none: those or the total box). If it doesn't, the 報單 is
+  flagged.
 
 ## Verification
 

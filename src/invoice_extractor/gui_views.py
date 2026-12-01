@@ -52,7 +52,7 @@ def customs_summary_lines(declarations, not_customs, failures, written, no_text_
     for d in declarations:
         lines.append(
             f"OK {Path(d.source_file).name}: 報單 {d.declaration_no} 提單 {d.bl_no} "
-            f"件數 {d.packages} 毛重 {d.gross_weight_kg} 項數 {len(d.lines)}"
+            f"件數 {d.packages} {d.package_unit or ''} 毛重 {d.gross_weight_kg} 項數 {len(d.lines)}"
         )
         for u in d.uncertain:
             lines.append(f"    需確認: {u}")

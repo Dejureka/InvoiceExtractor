@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import asdict, dataclass, field
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any, Optional
 
@@ -68,10 +69,7 @@ _CODE_TOKEN = re.compile(r"^(?=.*[0-9])[A-Z0-9][A-Z0-9\-_/.]{4,}$")
 
 SUM_TOLERANCE = 0.01 + 1e-9
 
-# A "PN" that is really a size / spec, e.g. "φ6mm", "19.7mmx1.4mm", "40KW".
-_SPEC_LIKE = re.compile(
-    r"[φΦ∅⌀]|^[0-9.,]+\s*(?:mm|cm|m|kg|g|kw|w|v|a|hp)\b|[0-9]\s*[x×*]\s*[0-9]", re.I
-)
+AMOUNT_DECIMALS = 3
 
 # Footer wording that never belongs to a goods description.
 _FOOTER_WORDS: tuple[str, ...] = ("營業稅", "推廣貿易服務費", "報關行", "專責人員", "繳稅")
@@ -178,7 +176,9 @@ def _parse_header(dec: CustomsDeclaration, lines: list[str]) -> None:
     m = _HBL.search(text)
     if m and _bl_token(m.group(1)):
         dec.house_bl_no = m.group(1)
-    dec.bl_no = dec.house_bl_no or dec.master_bl_no
+    # 提單號碼 is the house B/L (分提單) only; an empty 分提單 box stays empty
+    # (never the master B/L), per the user's rule.
+    dec.bl_no = dec.house_bl_no
 
     i, standard = _pkg_line_index(lines)
     if i is not None:
@@ -232,6 +232,19 @@ def _is_page_header(line: str, dec: CustomsDeclaration) -> bool:
     return bool(dec.master_bl_no and s == dec.master_bl_no)
 
 
+def _only_codes(text: str) -> bool:
+    """True when every word of ``text`` is a code / drawing-number token."""
+    words = text.split()
+    return bool(words) and all(_CODE_TOKEN.match(w) for w in words)
+
+
+def line_amount(qty, unit_price):
+    """Amt = Qty × Unt, rounded half-up to AMOUNT_DECIMALS (int when whole)."""
+    q = Decimal(str(qty)) * Decimal(str(unit_price))
+    v = q.quantize(Decimal(1).scaleb(-AMOUNT_DECIMALS), rounding=ROUND_HALF_UP)
+    return int(v) if v == v.to_integral_value() else float(v)
+
+
 def _finish_line(cur: dict, dec: CustomsDeclaration) -> None:
     ln: CustomsLine = cur["line"]
     own = [t for t in cur["own"] if t]
@@ -268,11 +281,20 @@ def _finish_line(cur: dict, dec: CustomsDeclaration) -> None:
     ln.part_no = pn
     group = " ".join(cur["group"]).strip() or None
     ln.group_text = group
-    ln.description = " ".join(desc_parts).strip() or group
+    own_des = " ".join(desc_parts).strip()
+    group_applied = False
+    if not own_des:
+        ln.description = group
+        group_applied = group is not None
+    elif group and _only_codes(own_des):
+        # the item's own text is only a code / drawing no.: keep the shared
+        # goods name (大品名) in front, e.g. '"NTN" Brand Roller Bearing 3CN42376A'
+        ln.description = f"{group} {own_des}"
+        group_applied = True
+    else:
+        ln.description = own_des
     if ln.qty is not None and ln.unit_price is not None:
-        ln.amount = round(float(ln.qty) * float(ln.unit_price), 4)
-        if float(ln.amount).is_integer():
-            ln.amount = int(ln.amount)
+        ln.amount = line_amount(ln.qty, ln.unit_price)
     tag = f"ITEM {ln.item}"
     if not ln.part_no:
         dec.uncertain.append(f"{tag}: PN 找不到（沒有 P/N 標籤，第一行也不像料號）")
@@ -280,12 +302,8 @@ def _finish_line(cur: dict, dec: CustomsDeclaration) -> None:
         dec.uncertain.append(f"{tag}: PN 取自「{pn_src}」= {ln.part_no}")
     elif pn_src == "first":
         dec.uncertain.append(f"{tag}: PN 取自沒有標籤的第一行 = {ln.part_no}")
-    if ln.part_no and _SPEC_LIKE.search(ln.part_no):
-        dec.uncertain.append(f"{tag}: PN 看起來像尺寸／規格 = {ln.part_no}")
-    if ln.description and ln.description != ln.group_text:
-        words = ln.description.split()
-        if len(words) == 1 and _CODE_TOKEN.match(words[0]):
-            dec.uncertain.append(f"{tag}: Des 只有一個料號／圖號 = {ln.description}")
+    if ln.description and not group_applied and _only_codes(ln.description):
+        dec.uncertain.append(f"{tag}: Des 只有料號／圖號（沒有大品名可用）= {ln.description}")
     if any(w in t for t in own for w in _FOOTER_WORDS):
         dec.uncertain.append(f"{tag}: Des 可能混入頁尾文字（請核對）")
     if ln.incoterm is None:
@@ -421,9 +439,9 @@ def _check(dec: CustomsDeclaration, text: str) -> None:
         )
     if len(curs) > 1:
         dec.uncertain.append(f"幣別不只一種，沒有做 Σ 金額校驗：{sorted(curs)}")
+    # 提單號碼 (分提單) is legitimately empty on many declarations: not flagged.
     for name, val in (
         ("報單號碼", dec.declaration_no),
-        ("提單號碼", dec.bl_no),
         ("Shipper", dec.shipper),
         ("CNEE", dec.consignee),
         ("件數", dec.packages),
@@ -431,10 +449,6 @@ def _check(dec: CustomsDeclaration, text: str) -> None:
     ):
         if val in (None, ""):
             dec.uncertain.append(f"{name} 讀不到")
-    if dec.house_bl_no and dec.master_bl_no:
-        dec.uncertain.append(
-            f"提單號碼用分提單 {dec.house_bl_no}（主提單 {dec.master_bl_no}）"
-        )
     if dec.bl_no and not re.fullmatch(r"[A-Z0-9\-]+", dec.bl_no):
         dec.uncertain.append(f"提單號碼含特殊字元：{dec.bl_no}（照報單原樣）")
     if not dec.lines:
@@ -446,7 +460,8 @@ def _check(dec: CustomsDeclaration, text: str) -> None:
     # Cross-check: Σ Qty×Unt against the header money box(es) its incoterm implies.
     amts = [ln.amount for ln in dec.lines if ln.amount is not None]
     if len(amts) == len(dec.lines) and dec.currency:
-        total = sum(float(a) for a in amts)
+        # Σ of the same rounded Amts that are written to the Lines sheet
+        total = float(sum(Decimal(str(a)) for a in amts))
         cands = sum_candidates(text, dec.currency, dec.incoterm)
         if not cands:
             dec.uncertain.append(f"表頭找不到 {dec.currency} 金額，沒有做 Σ 金額校驗")
