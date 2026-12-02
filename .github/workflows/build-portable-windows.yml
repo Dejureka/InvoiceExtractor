@@ -18,11 +18,25 @@ on:
 permissions:
   contents: write
 
+# Only main publishes the official `portable-latest` release that colleagues
+# download. Any other ref (workflow_dispatch on a branch) builds the same zip,
+# uploads it as a branch-named artifact and publishes it to a separate
+# prerelease tag `portable-trial-<branch>`; it never touches portable-latest.
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      IS_MAIN: ${{ github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@v4
+      - name: Branch slug
+        id: slug
+        shell: pwsh
+        run: |
+          $name = "${{ github.ref_name }}"
+          $slug = ($name -split "/")[-1] -replace "[^A-Za-z0-9._-]", "-"
+          "slug=$slug" >> $env:GITHUB_OUTPUT
+          Write-Host "ref=${{ github.ref }} slug=$slug is_main=$env:IS_MAIN"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -137,6 +151,9 @@ jobs:
           2. 雙擊 InvoiceExtractor.exe → 開啟圖形介面
           3. 拖放或瀏覽選擇 PDF，按 Extract → 寫入本資料夾 InvoiceExtract_Result.xlsx
              （每次清舊資料列再寫；工作表 Summary / Lines / meta）
+          3b. 報單：視窗最下方切換「報單 Customs」→ 拖放或選擇報單電子 PDF → 按「Extract 報單」
+             → 另外寫入本資料夾 CustomsExtract_Result.xlsx（Summary / Lines），不動發票結果。
+             切回「發票 Invoice」就是原本的發票畫面；報單放進發票畫面會自動略過。
           4. 命令列仍可用：InvoiceExtractor.exe path.pdf [--out out.xlsx]
           5. 本包已內建 poppler pdftotext.exe（poppler\\bin），不必另裝。
           6. 掃描件／文字層空的 PDF 會離線走 Tesseract OCR，再進同一套規則引擎。
@@ -149,9 +166,40 @@ jobs:
           Compress-Archive -Path $out -DestinationPath InvoiceExtractor_Portable_Win64.zip -Force
       - uses: actions/upload-artifact@v4
         with:
-          name: InvoiceExtractor_Portable_Win64
+          name: ${{ env.IS_MAIN == 'true' && 'InvoiceExtractor_Portable_Win64' || format('InvoiceExtractor_Portable_Win64-{0}', steps.slug.outputs.slug) }}
           path: InvoiceExtractor_Portable_Win64.zip
-      - uses: softprops/action-gh-release@v2
+      # --- non-main: trial prerelease only (never portable-latest) ---
+      - name: Reset trial prerelease (tag follows this commit)
+        if: github.ref != 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "portable-trial-${{ steps.slug.outputs.slug }}"
+          if ($tag -eq "portable-latest") { throw "refusing to touch portable-latest" }
+          gh release delete $tag --cleanup-tag --yes --repo "${{ github.repository }}"
+          if ($LASTEXITCODE -ne 0) { Write-Host "no previous $tag release" }
+          exit 0
+      - name: Publish trial prerelease
+        if: github.ref != 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: portable-trial-${{ steps.slug.outputs.slug }}
+          target_commitish: ${{ github.sha }}
+          name: "Portable Windows TRIAL build (${{ github.ref_name }})"
+          prerelease: true
+          make_latest: "false"
+          body: |
+            **試用版，不是正式版。** 分支 `${{ github.ref_name }}` @ `${{ github.sha }}`，尚未合併 main。
+            正式版仍是 `portable-latest`（本次沒有更新它）。
+            下載 ZIP → 解壓 → 雙擊 `InvoiceExtractor.exe`。發票照舊；報單：最下方切換「報單 Customs」→ Extract 報單 → `CustomsExtract_Result.xlsx`。
+          files: InvoiceExtractor_Portable_Win64.zip
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # --- main only: official release colleagues download ---
+      - name: Publish portable-latest (main only)
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: portable-latest
           name: Portable Windows build

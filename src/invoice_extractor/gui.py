@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from invoice_extractor import gui_window
+from invoice_extractor import gui_views, gui_window
 from invoice_extractor.pairing import (
     STATUS_BL_ONLY,
     STATUS_INV_ONLY,
@@ -253,164 +253,25 @@ def _extract_many(pdfs: list[Path], out: Path | None) -> dict[str, Any]:
 
 
 def _extract_pairs(rows: list[PairRow], out: Path | None) -> dict[str, Any]:
-    """Extract pair rows into one Excel (or JSON); surface partial failures / skips."""
-    from invoice_extractor.export import (
-        default_result_path,
-        is_json_out,
-        write_extract,
-        write_extracts,
-    )
+    """Extract pair rows into one Excel (or JSON); surface partial failures / skips.
 
-    successes: list[dict[str, Any]] = []
-    failures: list[dict[str, Any]] = []
-    skipped: list[dict[str, Any]] = []
-    summaries: list[dict[str, Any]] = []
+    Thin wrapper over the shared :mod:`invoice_extractor.pipeline` (same code
+    path as the CLI). ``extract_pair_row`` is looked up on this module at call
+    time so tests can monkeypatch ``gui.extract_pair_row``.
+    """
+    from invoice_extractor import pipeline
 
-    for row in rows:
-        if row.skipped:
-            skipped.append(
-                {
-                    "pair_id": row.pair_id,
-                    "inv": row.display_inv,
-                    "pkl": row.display_pkl,
-                    "reason": "skipped by user",
-                }
-            )
-            summaries.append(
-                {
-                    "ok": False,
-                    "skipped": True,
-                    "source": str(row.inv_path or row.pkl_path or ""),
-                    "pair_status": row.status,
-                    "error": "skipped",
-                    "mapping_status": "—",
-                    "format_id": None,
-                    "checker_verdict": None,
-                }
-            )
-            continue
-        if row.status == STATUS_PKL_ONLY or (
-            row.pkl_path and not row.inv_path and not row.bl_path
-        ):
-            skipped.append(
-                {
-                    "pair_id": row.pair_id,
-                    "inv": row.display_inv,
-                    "pkl": row.display_pkl,
-                    "bl": row.display_bl,
-                    "reason": "PKL-only (no invoice row)",
-                }
-            )
-            summaries.append(
-                {
-                    "ok": False,
-                    "skipped": True,
-                    "source": str(row.pkl_path or ""),
-                    "pair_status": STATUS_PKL_ONLY,
-                    "error": "僅 PKL — 不寫 Summary／Lines",
-                    "mapping_status": "—",
-                    "format_id": None,
-                    "checker_verdict": None,
-                }
-            )
-            continue
+    def _extract_row(row: PairRow, format_id: str | None = None):
+        return extract_pair_row(row, format_id=format_id)
 
-        label = row.inv_path or row.bl_path or row.pkl_path
-        try:
-            data = extract_pair_row(row)
-            if data is None:
-                skipped.append(
-                    {
-                        "pair_id": row.pair_id,
-                        "inv": row.display_inv,
-                        "pkl": row.display_pkl,
-                        "reason": "extract returned None",
-                    }
-                )
-                continue
-            hard = data.pop("_hard")
-            pair_status = data.pop("_pair_status", None) or row.status
-            data.pop("_pair_id", None)
-            successes.append(data)
-            header = data.get("header") or {}
-            meta = data.get("meta") or {}
-            from invoice_extractor.mapping_status import mapping_status
+    res = pipeline.run_invoice_batch(rows, out, extract_row=_extract_row)
+    return res.as_dict()
 
-            map_label = mapping_status(meta, hard["verdict"])
-            summaries.append(
-                {
-                    "ok": True,
-                    "source": str(label),
-                    "invoice_no": header.get("invoice_no"),
-                    "amount": header.get("amount"),
-                    "item_count": len(data.get("items") or []),
-                    "format_id": meta.get("format_id"),
-                    "checker_verdict": hard["verdict"],
-                    "mapping_status": map_label,
-                    "pair_status": pair_status or meta.get("pair_status"),
-                    "bl_no": header.get("bl_no"),
-                    "bl_packages": header.get("bl_packages"),
-                    "bl_gross_weight_kg": header.get("bl_gross_weight_kg"),
-                    "issues": hard.get("issues") or [],
-                    "text_backend": meta.get("text_backend"),
-                    "text_backend_warning": meta.get("text_backend_warning"),
-                }
-            )
-        except Exception as exc:
-            failures.append(
-                {
-                    "source_file": str(label),
-                    "error": str(exc),
-                    "meta": {"source_file": str(label)},
-                }
-            )
-            summaries.append(
-                {
-                    "ok": False,
-                    "source": str(label),
-                    "error": str(exc),
-                    "mapping_status": "全新／需規則",
-                    "pair_status": row.status,
-                    "format_id": None,
-                    "checker_verdict": None,
-                }
-            )
 
-    if successes:
-        # Shipment-level: an RB shared by several invoices of one folder/BL counts once
-        from invoice_extractor.pairing import dedupe_shared_packing_units
-
-        dedupe_shared_packing_units(successes)
-
-    if not successes:
-        return {
-            "ok": False,
-            "written": None,
-            "successes": 0,
-            "failures": failures,
-            "skipped": skipped,
-            "summaries": summaries,
-            "error": "All files failed or skipped; nothing written.",
-        }
-
-    if out is None:
-        dest = default_result_path()
-    else:
-        dest = out
-
-    if is_json_out(dest) and len(successes) == 1 and not failures:
-        written = write_extract(successes[0], dest)
-    else:
-        written = write_extracts(successes, dest, failures=failures)
-
-    return {
-        "ok": len(failures) == 0,
-        "written": str(written),
-        "successes": len(successes),
-        "failures": failures,
-        "skipped": skipped,
-        "summaries": summaries,
-    }
+def _without_paths(paths: list[Path], drop: list[Path]) -> list[Path]:
+    """``paths`` minus ``drop`` (order kept; compared as strings)."""
+    gone = {str(p) for p in drop}
+    return [p for p in paths if str(p) not in gone]
 
 
 RESULT_OPEN_SUFFIXES = (".xlsx", ".xlsm")
@@ -600,13 +461,17 @@ def run_gui() -> None:
             ui = self._ui
 
             self.author_var = tk.StringVar(value="Published by Peter Yang")
+            # Bottom row: view selector (left) + author (right). Kept in the
+            # existing author row so the invoice view keeps its full height.
+            frm_bottom = ttk.Frame(self.root)
+            frm_bottom.pack(fill="x", side="bottom", padx=8, pady=(0, 2))
             author = ttk.Label(
-                self.root,
+                frm_bottom,
                 textvariable=self.author_var,
                 anchor="e",
                 style="Author.TLabel",
             )
-            author.pack(fill="x", side="bottom", padx=8, pady=(0, 2))
+            author.pack(side="right")
 
             self.status_var = tk.StringVar(
                 value="Ready — pairing: INV+PKL / 僅 INV / 僅 PKL / 僅 提單 / 未配對；mapping: audit ok / 已知未審 / 全新／需規則 / hard fail"
@@ -619,7 +484,37 @@ def run_gui() -> None:
             )
             status.pack(fill="x", side="bottom", padx=4, pady=2)
 
-            frm_pdf = ttk.LabelFrame(self.root, text="Files (PDF / Excel; multi-select / folders OK)")
+            # View selector (tkraise): both views share one grid cell; the
+            # invoice view is the default and unchanged.
+            self._view_var = tk.StringVar(value=gui_views.DEFAULT_VIEW)
+            ttk.Style(self.root).configure(
+                "View.Toolbutton", padding=(6, 0), font=ui["font_ui"]
+            )
+            for key, label in gui_views.VIEWS:
+                ttk.Radiobutton(
+                    frm_bottom,
+                    text=label,
+                    value=key,
+                    variable=self._view_var,
+                    command=lambda k=key: self._show_view(k),
+                    style="View.Toolbutton",
+                ).pack(side="left", padx=(0, 4))
+            container = ttk.Frame(self.root)
+            container.pack(fill="both", expand=True)
+            container.grid_rowconfigure(0, weight=1)
+            container.grid_columnconfigure(0, weight=1)
+            self.invoice_view = ttk.Frame(container)
+            self.invoice_view.grid(row=0, column=0, sticky="nsew")
+            self.customs_view = ttk.Frame(container)
+            self.customs_view.grid(row=0, column=0, sticky="nsew")
+            self._views = {
+                gui_views.VIEW_INVOICE: self.invoice_view,
+                gui_views.VIEW_CUSTOMS: self.customs_view,
+            }
+            self._build_customs_view(self.customs_view)
+            view = self.invoice_view
+
+            frm_pdf = ttk.LabelFrame(view, text="Files (PDF / Excel; multi-select / folders OK)")
             frm_pdf.pack(fill="x", **pad)
             self.pdf_var = tk.StringVar()
             ttk.Entry(frm_pdf, textvariable=self.pdf_var).pack(
@@ -633,7 +528,7 @@ def run_gui() -> None:
             )
 
             frm_drop = ttk.LabelFrame(
-                self.root,
+                view,
                 text="Drop zone (PDF / Excel / folder)"
                 + (" — drag-drop on" if has_dnd else " — use Browse"),
             )
@@ -657,7 +552,7 @@ def run_gui() -> None:
             # Listbox is created just below; register DND after the rest of
             # the widgets exist (see _register_drop_targets at end of _build).
 
-            frm_list = ttk.LabelFrame(self.root, text="Selected files")
+            frm_list = ttk.LabelFrame(view, text="Selected files")
             frm_list.pack(fill="x", **pad)
             self.listbox = tk.Listbox(
                 frm_list,
@@ -674,7 +569,7 @@ def run_gui() -> None:
             self.listbox.pack(fill="x", expand=False, padx=4, pady=4)
 
             frm_pair = ttk.LabelFrame(
-                self.root,
+                view,
                 text="配對 (INV+PKL+提單) — Extract 前可手配 PKL／提單／拆開／略過",
             )
             frm_pair.pack(fill="both", expand=False, **pad)
@@ -716,7 +611,7 @@ def run_gui() -> None:
                 frm_pair_btns, text="重新自動配對", command=self._rebuild_pairs
             ).pack(side="left", padx=2)
 
-            frm_btns = ttk.Frame(self.root)
+            frm_btns = ttk.Frame(view)
             frm_btns.pack(fill="x", **pad)
             # tk.Button (not ttk): vista/xpnative ttk ignores background on Windows.
             self.run_btn = tk.Button(
@@ -751,7 +646,7 @@ def run_gui() -> None:
                 side="right", padx=4, pady=8
             )
 
-            frm_ocr = ttk.Frame(self.root)
+            frm_ocr = ttk.Frame(view)
             frm_ocr.pack(fill="x", **pad)
             self.ocr_btn = ttk.Button(
                 frm_ocr,
@@ -765,7 +660,7 @@ def run_gui() -> None:
                 style="Hint.TLabel",
             ).pack(side="left", padx=4)
 
-            frm_sum = ttk.LabelFrame(self.root, text="Summary")
+            frm_sum = ttk.LabelFrame(view, text="Summary")
             frm_sum.pack(fill="both", expand=True, **pad)
             self.summary = scrolledtext.ScrolledText(
                 frm_sum,
@@ -780,6 +675,7 @@ def run_gui() -> None:
             )
             self.summary.pack(fill="both", expand=True, padx=4, pady=4)
 
+            self._show_view(gui_views.DEFAULT_VIEW)
             self._register_drop_targets()
             self._log(
                 "INV+PKL+提單: BHC 分檔為主；到貨／HBL 配入 Summary BL 欄。Extract 前可手配 PKL／提單。"
@@ -806,6 +702,151 @@ def run_gui() -> None:
                     )
             except Exception as exc:
                 self._log(f"(text engine probe skipped: {exc})")
+
+        def _build_customs_view(self, parent) -> None:
+            """報單 view: file list + Extract 報單 -> CustomsExtract_Result.xlsx."""
+            ui = self._ui
+            self._customs_pdfs: list[Path] = []
+            self._customs_busy = False
+            frm = ttk.LabelFrame(parent, text=gui_views.CUSTOMS_TITLE)
+            frm.pack(fill="x", padx=8, pady=5)
+            ttk.Button(frm, text="Browse…", command=self._customs_browse).pack(
+                side="left", padx=2, pady=4
+            )
+            ttk.Button(frm, text="Add folder…", command=self._customs_browse_folder).pack(
+                side="left", padx=2, pady=4
+            )
+            ttk.Button(frm, text="Clear", command=self._customs_clear).pack(
+                side="left", padx=2, pady=4
+            )
+            ttk.Label(parent, text=gui_views.CUSTOMS_HINT, style="Hint.TLabel",
+                      wraplength=600).pack(fill="x", padx=12)
+            frm_list = ttk.LabelFrame(parent, text="Selected 報單")
+            frm_list.pack(fill="x", padx=8, pady=5)
+            self.customs_listbox = tk.Listbox(
+                frm_list, height=6, bg=ui["surface"], fg="#1f2a33", font=ui["font_ui"],
+                relief="solid", bd=1, highlightthickness=0,
+            )
+            self.customs_listbox.pack(fill="x", padx=4, pady=4)
+            frm_btn = ttk.Frame(parent)
+            frm_btn.pack(fill="x", padx=8, pady=5)
+            self.customs_run_btn = tk.Button(
+                frm_btn, text="Extract 報單", command=self._run_customs_extract,
+                font=ui["font_extract"], bg=ui["accent"], fg="#ffffff",
+                activebackground=ui["accent_active"], activeforeground="#ffffff",
+                disabledforeground="#d0d7de", relief="raised", bd=1,
+                highlightthickness=0, padx=22, pady=8, cursor="hand2",
+            )
+            self.customs_run_btn.pack(side="right", padx=(8, 4), pady=2)
+            frm_log = ttk.LabelFrame(parent, text="Summary")
+            frm_log.pack(fill="both", expand=True, padx=8, pady=5)
+            self.customs_log = scrolledtext.ScrolledText(
+                frm_log, height=2, wrap="word", bg=ui["surface"], fg="#1f2a33",
+                font=ui["font_ui"], relief="solid", bd=1, highlightthickness=0,
+            )
+            self.customs_log.pack(fill="both", expand=True, padx=4, pady=4)
+
+        def _customs_logln(self, msg: str) -> None:
+            self.customs_log.insert("end", msg + "\n")
+            self.customs_log.see("end")
+
+        def _customs_add(self, paths: list) -> None:
+            from invoice_extractor.cli import collect_pdfs
+
+            files, errors = collect_pdfs([str(p) for p in paths])
+            seen = {str(p) for p in self._customs_pdfs}
+            for f in files:
+                if str(f) not in seen:
+                    seen.add(str(f))
+                    self._customs_pdfs.append(f)
+            for e in errors:
+                self._customs_logln(e)
+            self.customs_listbox.delete(0, "end")
+            for p in self._customs_pdfs:
+                self.customs_listbox.insert("end", str(p))
+
+        def _customs_browse(self) -> None:
+            paths = filedialog.askopenfilenames(
+                title="Select 報單 PDF(s)", filetypes=[("PDF", "*.pdf *.PDF"), ("All", "*.*")]
+            )
+            if paths:
+                self._customs_add(list(paths))
+
+        def _customs_browse_folder(self) -> None:
+            d = filedialog.askdirectory(title="Select folder with 報單 PDFs")
+            if d:
+                self._customs_add([d])
+
+        def _customs_clear(self) -> None:
+            self._customs_pdfs = []
+            self.customs_listbox.delete(0, "end")
+            self.customs_log.delete("1.0", "end")
+
+        def _run_customs_extract(self) -> None:
+            if self._customs_busy:
+                return
+            if not self._customs_pdfs:
+                messagebox.showwarning("Missing PDF", "先選或拖入報單 PDF。")
+                return
+            self._customs_busy = True
+            self.customs_run_btn.configure(state="disabled")
+            paths = list(self._customs_pdfs)
+            self._customs_logln(f"Extracting {len(paths)} file(s) …")
+
+            def work() -> None:
+                from invoice_extractor.customs.batch import run_customs_batch
+
+                try:
+                    res = run_customs_batch(paths)
+
+                    def ok() -> None:
+                        for line in gui_views.customs_summary_lines(
+                            res.declarations, res.not_customs, res.failures, res.written,
+                            res.no_text_layer,
+                        ):
+                            self._customs_logln(line)
+                        _auto_open_result(
+                            {"written": str(res.written) if res.written else None},
+                            self._customs_logln,
+                        )
+
+                    self.root.after(0, ok)
+                except Exception:
+                    err = traceback.format_exc()
+
+                    def fail() -> None:
+                        self._customs_logln("ERROR:\n" + err)
+                        messagebox.showerror("Extract 報單 failed", err[-800:])
+
+                    self.root.after(0, fail)
+                finally:
+
+                    def done() -> None:
+                        self._customs_busy = False
+                        self.customs_run_btn.configure(state="normal")
+
+                    self.root.after(0, done)
+
+            threading.Thread(target=work, daemon=True).start()
+
+        def _current_view(self) -> str:
+            return gui_views.normalize_view(self._view_var.get())
+
+        def _show_view(self, view: str) -> None:
+            view = gui_views.normalize_view(view)
+            if self._view_var.get() != view:
+                self._view_var.set(view)
+            self._views[view].tkraise()
+            if view == gui_views.VIEW_INVOICE:
+                if getattr(self, "_invoice_status", None) is not None:
+                    self.status_var.set(self._invoice_status)
+                    self._invoice_status = None
+            else:
+                if getattr(self, "_invoice_status", None) is None:
+                    self._invoice_status = self.status_var.get()
+                self.status_var.set(
+                    gui_views.status_for_view(view, self._invoice_status)
+                )
 
         def _register_drop_targets(self) -> None:
             """Register tkdnd on the root, drop label, and file list.
@@ -913,8 +954,11 @@ def run_gui() -> None:
 
             def work(gen=gen, manual=manual, paths=list(self._pdfs)) -> None:
                 try:
+                    from invoice_extractor.customs.detect import split_customs_declarations
+
+                    kept, customs = split_customs_declarations(paths)
                     rows = auto_pair(
-                        paths,
+                        kept,
                         peek_text=True,
                         allow_ocr=False,
                         check_empty_excel=True,
@@ -924,6 +968,14 @@ def run_gui() -> None:
 
                 def apply() -> None:
                     if gen != self._pair_gen or [str(p) for p in self._pdfs] != [str(p) for p in paths]:
+                        return
+                    if customs:
+                        from invoice_extractor.customs.detect import CUSTOMS_SKIP_MESSAGE
+
+                        for c in customs:
+                            self._log(f"已移除 {c.name}：{CUSTOMS_SKIP_MESSAGE}")
+                        self._pdfs = _without_paths(self._pdfs, customs)
+                        self._sync_pdf_var()  # re-pairs the remaining files
                         return
                     self._pairs = self._apply_manual_overrides(rows, self._manual_pair_map() or manual)
                     self._sync_pair_tree()
@@ -1152,6 +1204,10 @@ def run_gui() -> None:
             self._last_drop_data = raw
             self._last_drop_t = now
             parts = _parse_dnd_paths(raw, tcl=self.root)
+            if gui_views.drop_target(self._current_view()) == gui_views.VIEW_CUSTOMS:
+                if parts:
+                    self._customs_add(parts)
+                return
             if not parts:
                 self._log_ignored_drop(raw, parts, errors=["empty payload"])
                 return
@@ -1450,6 +1506,14 @@ def run_gui() -> None:
                         f"{'SKIP' if s.get('skipped') else 'FAIL'} "
                         f"{Path(s.get('source') or '').name}: {s.get('error')}"
                     )
+            for c in result.get("customs_blocked") or []:
+                from invoice_extractor.customs.detect import CUSTOMS_SKIP_MESSAGE
+
+                lines.append(f"SKIP {Path(c).name}: {CUSTOMS_SKIP_MESSAGE}")
+            for note in result.get("notes") or []:
+                lines.append(f"NOTE {note}")
+            for e in result.get("display_errors") or []:
+                lines.append(f"DISPLAY ERROR {e}")
             counts = count_mapping_statuses(map_labels)
             footer_parts = [f"{k}={v}" for k, v in counts.items() if v]
             footer = "Batch mapping: " + (", ".join(footer_parts) if footer_parts else "none")
