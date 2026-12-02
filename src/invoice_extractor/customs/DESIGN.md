@@ -21,8 +21,9 @@ the last guard before extraction.
 ## Fields (agreed with the user, 2026-11-30; updated 2026-12-01)
 
 - Header: 報單號碼, 提單號碼, Shipper, CNEE, 件數, 件數單位, 毛重.
-- Lines: ITEM | PN | Des | Qty | UOM | Unt | Amt | Currency | Coo | HS code | incoterm.
-- UOM is the unit printed with Qty on the unit-price line (PCE, KGM, SET, UNT…).
+- Lines: ITEM | PN | Des | Qty | Uom | Unt | Amt | Currency | Coo | HS code | incoterm.
+- Uom is the unit printed with Qty on the unit-price line (values stay as
+  printed, usually uppercase: PCE, KGM, SET, UNT…).
 - Unt is the unit **price**. Amt = Qty × Unt, computed here and rounded
   half-up to 3 decimals. The form's own line value is in TWD with freight and
   insurance spread in, so it is never used.
@@ -51,8 +52,11 @@ the last guard before extraction.
   printed.
 - Des: the item's own text, minus the PN text and `INV NO.` reference lines.
   If that leaves nothing, the `*` group heading (大品名) above the item is used.
-  If what is left is only code / drawing numbers, Des = 大品名 + that text
-  (e.g. `"NTN" Brand Roller Bearing 3CN42376A`). A real own name is kept as is.
+  If what is left has no real goods name — only code / drawing numbers,
+  material parentheses such as (塑膠), and LABEL:value attributes
+  (BRAND:/MODEL:/SPEC:/TYPE:…) — Des = 大品名 + that text
+  (e.g. `Sealed   Ring 3DZ41077A (塑膠) BRAND:NIL MODEL:4`). A real own
+  name is kept as is, even when it also has BRAND:/MODEL: attributes.
 - Page breaks: the repeated 報單號碼 and 主提單 lines are skipped. The footer
   block (from the 件數 line to the next page header) is ignored.
 - Check: Σ of the (rounded) Amts must equal, within 0.01, the header money

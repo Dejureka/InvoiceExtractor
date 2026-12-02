@@ -228,7 +228,7 @@ def test_export_writes_separate_customs_workbook(tmp_path: Path):
     assert srow[head.index("件數")] == 7 and srow[head.index("件數單位")] == "CTN"
     lines_head = [c.value for c in wb["Lines"][1]]
     assert lines_head[2:] == [
-        "ITEM", "PN", "Des", "Qty", "UOM", "Unt", "Amt", "Currency", "Coo", "HS code", "incoterm"
+        "ITEM", "PN", "Des", "Qty", "Uom", "Unt", "Amt", "Currency", "Coo", "HS code", "incoterm"
     ]
     row = [c.value for c in wb["Lines"][2]]
     assert row[2:] == [1, "AB1234X (ZZ999)", "FILTER ELEMENT", 50, "PCE", 10.5, 525, "USD", "JP", "84213990001", "FOB"]
@@ -378,6 +378,21 @@ def test_code_only_des_without_group_is_flagged():
                   "own": ["P/N: AB12345", "9ZZ12345A"], "group": []}, dec)
     assert dec.lines[0].part_no == "AB12345" and dec.lines[0].description == "9ZZ12345A"
     assert any(u.startswith("ITEM 1: Des 只有料號／圖號") for u in dec.uncertain)
+
+
+def test_des_without_product_name_gets_group_heading():
+    # leftover is only a code, a material paren, and LABEL:value attributes
+    t = DECL.replace("FILTER ELEMENT", "9ZZ12345A (塑膠) BRAND:NIL MODEL:4")
+    d = parse_customs_text(t, "x.pdf")
+    assert d.lines[0].description == "WIDGET PARTS 9ZZ12345A (塑膠) BRAND:NIL MODEL:4"
+    assert not any(u.startswith("ITEM 1: Des") for u in d.uncertain)
+
+
+def test_des_with_real_name_and_brand_is_not_prepended():
+    t = DECL.replace("FILTER ELEMENT", "FILTER ELEMENT BRAND:ACME MODEL:1")
+    d = parse_customs_text(t, "x.pdf")
+    assert d.lines[0].description == "FILTER ELEMENT BRAND:ACME MODEL:1"
+    assert not any(u.startswith("ITEM 1: Des") for u in d.uncertain)
 
 
 def test_amount_is_qty_times_unit_rounded_half_up_to_3dp():

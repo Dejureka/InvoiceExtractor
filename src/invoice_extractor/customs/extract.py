@@ -66,6 +66,13 @@ _REF_LINE = re.compile(r"^(?:INV(?:OICE)?\.?\s*NO\.?|P/?O\s*NO\.?)\s*[:：]", re
 # Left over after a PN label is cut out: empty, brackets, or one qualifier word.
 _LEFTOVER = re.compile(r"^[\s()（）\[\]]*(?:[A-Za-z]+\.?)?[\s()（）\[\]]*$")
 _CODE_TOKEN = re.compile(r"^(?=.*[0-9])[A-Z0-9][A-Z0-9\-_/.]{4,}$")
+# Attribute / spec tokens written as LABEL:value, e.g. BRAND:NIL, MODEL:4, SPEC:7.0*0.25+0.12.
+# "Type STF-H0319" (no colon) is a product model line, not an attribute token.
+_ATTR_TOKEN = re.compile(
+    r"(?:[A-Za-z]{2,}|[\u4e00-\u9fff]{2,})\s*[:：]\s*\S+"
+)
+# Material notes in parentheses, e.g. (塑膠), (鋼). Mixed / Latin parens are left alone.
+_MATERIAL_PAREN = re.compile(r"[\(（][\u4e00-\u9fff]+[\)）]")
 
 SUM_TOLERANCE = 0.01 + 1e-9
 
@@ -238,6 +245,32 @@ def _only_codes(text: str) -> bool:
     return bool(words) and all(_CODE_TOKEN.match(w) for w in words)
 
 
+def _lacks_product_name(text: str) -> bool:
+    """True when leftover Des has no real goods name.
+
+    After stripping code-like tokens, all-CJK material parentheses such as
+    ``(塑膠)``, and ``LABEL:value`` attributes (BRAND:/MODEL:/SPEC:/TYPE:…),
+    nothing meaningful remains. A leftover that is only a parenthetical
+    qualifier (e.g. ``(室外機)``) and has no code or LABEL:value is kept
+    as the item's own name. Empty text is handled by the caller.
+    """
+    if not (text or "").strip():
+        return False
+    has_code_or_attr = bool(_ATTR_TOKEN.search(text)) or any(
+        _CODE_TOKEN.match(w) for w in text.split()
+    )
+    t = _ATTR_TOKEN.sub(" ", text)
+    t = _MATERIAL_PAREN.sub(" ", t)
+    remain = []
+    for w in t.split():
+        if _CODE_TOKEN.match(w):
+            continue
+        if re.fullmatch(r"[\W_]+", w):
+            continue
+        remain.append(w)
+    return has_code_or_attr and not remain
+
+
 def line_amount(qty, unit_price):
     """Amt = Qty × Unt, rounded half-up to AMOUNT_DECIMALS (int when whole)."""
     q = Decimal(str(qty)) * Decimal(str(unit_price))
@@ -286,9 +319,10 @@ def _finish_line(cur: dict, dec: CustomsDeclaration) -> None:
     if not own_des:
         ln.description = group
         group_applied = group is not None
-    elif group and _only_codes(own_des):
-        # the item's own text is only a code / drawing no.: keep the shared
-        # goods name (大品名) in front, e.g. '"NTN" Brand Roller Bearing 3CN42376A'
+    elif group and _lacks_product_name(own_des):
+        # own text is only codes / material parens / LABEL:value attributes:
+        # keep the shared goods name (大品名) in front, e.g.
+        # 'Sealed   Ring 3DZ41077A (塑膠) BRAND:NIL MODEL:4'
         ln.description = f"{group} {own_des}"
         group_applied = True
     else:
@@ -302,7 +336,7 @@ def _finish_line(cur: dict, dec: CustomsDeclaration) -> None:
         dec.uncertain.append(f"{tag}: PN 取自「{pn_src}」= {ln.part_no}")
     elif pn_src == "first":
         dec.uncertain.append(f"{tag}: PN 取自沒有標籤的第一行 = {ln.part_no}")
-    if ln.description and not group_applied and _only_codes(ln.description):
+    if ln.description and not group_applied and _lacks_product_name(ln.description):
         dec.uncertain.append(f"{tag}: Des 只有料號／圖號（沒有大品名可用）= {ln.description}")
     if any(w in t for t in own for w in _FOOTER_WORDS):
         dec.uncertain.append(f"{tag}: Des 可能混入頁尾文字（請核對）")

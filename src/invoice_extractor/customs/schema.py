@@ -27,7 +27,7 @@ LINE_FIELDS: tuple[tuple[str, str], ...] = (
     ("part_no", "PN"),
     ("description", "Des"),
     ("qty", "Qty"),
-    ("qty_unit", "UOM"),
+    ("qty_unit", "Uom"),
     ("unit_price", "Unt"),
     ("amount", "Amt"),
     ("currency", "Currency"),

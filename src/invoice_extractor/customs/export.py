@@ -140,7 +140,7 @@ def write_customs_xlsx(decs: Iterable[CustomsDeclaration], path: Path) -> Path:
             c.alignment = Alignment(wrap_text=False, vertical="top")
     widths = {"來源檔": 18, "報單號碼": 20, "提單號碼": 18, "Shipper": 36, "CNEE": 36,
               "Des": 50, "PN": 22, "需確認": 60, "HS code": 14,
-              "UOM": 8, "件數單位": 9}
+              "Uom": 8, "件數單位": 9}
     for sheet in (ws, wl):
         for c in sheet[1]:
             sheet.column_dimensions[c.column_letter].width = widths.get(c.value, 11)
