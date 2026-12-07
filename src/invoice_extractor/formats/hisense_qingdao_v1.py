@@ -46,17 +46,23 @@ RULES_JSON = {
     },
 }
 
-# Line: NO  BRAND  BUYER_MODEL  SELLER_MODEL  SETS  UNIT  AMOUNT  BUYER_NO
+# Line: [NO]  BRAND  BUYER_MODEL  SELLER_MODEL  SETS  UNIT  AMOUNT  [BUYER_NO]
 # Description column often empty in text layer.
+# - NO is optional: a continuation row can lack its line number.
+# - BRAND may be non-ASCII (e.g. a free-of-charge spare-part row).
+# - BUYER_NO is optional (free spare parts have none) and may carry a suffix
+#   such as ``P80016878-60``.
+# A row with neither NO nor BUYER_NO is rejected in ``_parse_items`` so
+# packing-list total rows ("TOTAL 281 201 41 42 ...") are not mistaken for items.
 _LINE = re.compile(
-    r"^\s*(?P<no>\d+)\s+"
-    r"(?P<brand>[A-Z][A-Z0-9 /&-]*)\s+"
+    r"^\s*(?:(?P<no>\d+)\s+)?"
+    r"(?P<brand>[A-Z\u4e00-\u9fff][A-Z0-9\u4e00-\u9fff /&-]*)\s+"
     r"(?P<buyer>[A-Z0-9][A-Z0-9/-]*)\s+"
     r"(?P<seller>[A-Z0-9][A-Z0-9/-]*)\s+"
     r"(?P<qty>\d+)\s+"
     r"(?P<price>[\d,.]+)\s+"
-    r"(?P<amt>[\d,.]+)\s+"
-    r"(?P<po>P\d+)\s*$",
+    r"(?P<amt>[\d,.]+)"
+    r"(?:\s+(?P<po>P\d+(?:-\d+)?))?\s*$",
     re.MULTILINE | re.IGNORECASE,
 )
 
@@ -84,19 +90,29 @@ def match_score(text: str, filename: str = "") -> float:
     return max(0.0, min(score, 1.0))
 
 
+_PACKING_HEAD = re.compile(r"\n\s*PACKING\s+LIST\b", re.I)
+
+
 def _invoice_chunk(text: str) -> str:
-    m = re.search(r"\n\s*PACKING LIST\b", text, re.I)
+    m = _PACKING_HEAD.search(text)
     return text[: m.start()] if m else text
 
 
 def _packing_chunk(text: str) -> str:
-    m = re.search(r"\n\s*PACKING LIST\b", text, re.I)
+    m = _PACKING_HEAD.search(text)
     return text[m.start() :] if m else ""
+
+
+def _line_matches(chunk: str):
+    for m in _LINE.finditer(chunk):
+        if m.group("no") is None and m.group("po") is None:
+            continue
+        yield m
 
 
 def _parse_items(chunk: str, invoice_no: str | None, currency: str) -> list[Item]:
     items: list[Item] = []
-    for m in _LINE.finditer(chunk):
+    for m in _line_matches(chunk):
         seller = m.group("seller").strip()
         buyer = m.group("buyer").strip()
         brand = m.group("brand").strip()
@@ -118,12 +134,17 @@ def _parse_items(chunk: str, invoice_no: str | None, currency: str) -> list[Item
     return items
 
 
+_TOTAL_ROW = re.compile(
+    r"(?im)^\s*TOTAL\s+"
+    r"[\d.,]+\s+[\d.,]+\s+[\d.,]+\s+(\d+)\s+([\d.,]+)\s+[\d.,]+\s+[\d.,]+\s*$"
+)
+
+
 def _pkg_gw(packing: str) -> tuple[float | None, float | None]:
-    # TOTAL  209  0  169  169  45986.00  43101.00  294.52
-    m = re.search(
-        r"(?im)^\s*TOTAL\s+[\d.,]+\s+[\d.,]+\s+(\d+)\s+\1\s+([\d.,]+)\s+[\d.,]+\s+[\d.,]+\s*$",
-        packing,
-    )
+    # TOTAL  SETS  CTNS  PLTS  PKGS  G.W.  N.W.  CBM
+    # e.g. "TOTAL  281  201  41  42  6454.42  5211.36  66.92"
+    # PKGS is the 4th column; it need not equal PLTS (cartons + pallets mix).
+    m = _TOTAL_ROW.search(packing)
     if m:
         return float(m.group(1)), us_float(m.group(2))
     return None, None
@@ -164,7 +185,7 @@ def extract_from_text(
     total_qty = None
     # Prefer last standalone qty+amount after last line item
     last_pos = 0
-    for m in _LINE.finditer(inv_chunk):
+    for m in _line_matches(inv_chunk):
         last_pos = m.end()
     tail = inv_chunk[last_pos:]
     m_tot = _TOTAL_QTY_AMT.search(tail)
