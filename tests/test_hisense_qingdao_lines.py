@@ -55,3 +55,16 @@ def test_packing_total_row_is_not_an_item():
     r = fmt.extract_from_text(TEXT, source_file="x.xlsx")
     assert "TOTAL" not in [it.description for it in r.items]
     assert len(r.items) == 4
+
+
+def test_row_without_line_number_or_po_is_dropped():
+    """A goods-shaped row with neither NO. nor BUYER'S NO. is not an item."""
+    text = TEXT.replace(
+        "HITACHI\tCCC-300\tXYZ300\t4\t2.5\t10\tP10000003-10\n",
+        "HITACHI\tCCC-300\tXYZ300\t4\t2.5\t10\tP10000003-10\n"
+        "HITACHI\tDDD-400\tDDD-400\t2\t3\t6\n",
+    )
+    r = fmt.extract_from_text(text, source_file="x.xlsx")
+    assert [it.part_no for it in r.items] == ["AAA-100", "BBB-200", "XYZ300", "9ZZ99999A"]
+    assert "DDD-400" not in {it.part_no for it in r.items}
+    assert r.header.item_line_count == 4

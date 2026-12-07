@@ -2,8 +2,8 @@
  "header": {
   "invoice_no": "CIHT-TW-26090470",
   "invoice_date": "2026-09-29",
-  "total_pkg": null,
-  "gross_weight_kg": null,
+  "total_pkg": 60.0,
+  "gross_weight_kg": 13800.0,
   "incoterm": "FOB",
   "item_line_count": 1,
   "total_quantity": 300.0,
