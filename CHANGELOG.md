@@ -2,6 +2,10 @@
 
 最新的寫在上面。日期為台北時間（UTC+8）。每次併進 `main` 請在這裡加一筆。
 
+## 2026-12-08
+
+hisense_qingdao_v1：支援沒有行號的明細行、免費備件行、PO 尾碼；修正 PACKING LIST 切分與件數／毛重；品名改為「品牌 賣方型號（買方型號）」。
+
 ## 2026-12-02
 
 報單擷取（merge `aab8b02`）。GUI 最下方可切到「報單 Customs」，拖入有文字層的電子 PDF，按「Extract 報單」，另外寫出 `CustomsExtract_Result.xlsx`（Summary / Lines；不動發票 Result）。掃描檔不做 OCR。
