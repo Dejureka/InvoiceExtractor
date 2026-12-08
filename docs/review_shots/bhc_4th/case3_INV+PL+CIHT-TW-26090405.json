@@ -21,7 +21,7 @@
     {
       "invoice_no": "CIHT-TW-26090405",
       "part_no": "RCI-160FJ/E",
-      "description": "HITACHI 2AG30063C",
+      "description": "HITACHI RCI-160FJ/E（買方型號 2AG30063C）",
       "qty": 50.0,
       "unit": "SETS",
       "unit_price": 71.0,
@@ -33,7 +33,7 @@
     {
       "invoice_no": "CIHT-TW-26090405",
       "part_no": "RCI-125FY",
-      "description": "HITACHI 2HE30064G",
+      "description": "HITACHI RCI-125FY（買方型號 2HE30064G）",
       "qty": 45.0,
       "unit": "SETS",
       "unit_price": 207.0,
@@ -45,7 +45,7 @@
     {
       "invoice_no": "CIHT-TW-26090405",
       "part_no": "RCI-125FY",
-      "description": "HITACHI 2HE30064G",
+      "description": "HITACHI RCI-125FY（買方型號 2HE30064G）",
       "qty": 100.0,
       "unit": "SETS",
       "unit_price": 207.0,

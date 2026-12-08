@@ -68,3 +68,17 @@ def test_row_without_line_number_or_po_is_dropped():
     assert [it.part_no for it in r.items] == ["AAA-100", "BBB-200", "XYZ300", "9ZZ99999A"]
     assert "DDD-400" not in {it.part_no for it in r.items}
     assert r.header.item_line_count == 4
+
+
+def test_description_is_brand_seller_plus_buyer_when_different():
+    r = fmt.extract_from_text(TEXT, source_file="x.xlsx")
+    assert [it.description for it in r.items] == [
+        "HITACHI AAA-100",  # buyer model == seller model
+        "HITACHI BBB-200",
+        "HITACHI XYZ300（買方型號 CCC-300）",
+        "免费备件 9ZZ99999A（買方型號 SPF0001）",  # brand kept as printed
+    ]
+
+
+def test_description_without_buyer_model():
+    assert fmt._description("HITACHI", "XYZ300", "") == "HITACHI XYZ300"

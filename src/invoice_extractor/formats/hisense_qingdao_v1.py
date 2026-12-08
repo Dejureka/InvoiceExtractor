@@ -110,13 +110,25 @@ def _line_matches(chunk: str):
         yield m
 
 
+def _description(brand: str, seller: str, buyer: str) -> str:
+    """Des = ``brand seller``, plus ``（買方型號 buyer）`` when buyer differs.
+
+    Follows BHC's manual style (full-width parentheses). Brand is kept as
+    printed (simplified Chinese is not converted).
+    """
+    base = f"{brand} {seller}".strip()
+    if buyer and buyer.casefold() != seller.casefold():
+        return f"{base}（買方型號 {buyer}）"
+    return base
+
+
 def _parse_items(chunk: str, invoice_no: str | None, currency: str) -> list[Item]:
     items: list[Item] = []
     for m in _line_matches(chunk):
         seller = m.group("seller").strip()
         buyer = m.group("buyer").strip()
         brand = m.group("brand").strip()
-        desc = f"{brand} {buyer}".strip()
+        desc = _description(brand, seller, buyer)
         items.append(
             Item(
                 invoice_no=invoice_no,
